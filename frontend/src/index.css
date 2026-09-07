@@ -1,0 +1,30 @@
+@import "@fontsource-variable/geist-mono";
+
+:root {
+  color-scheme: light;
+}
+
+body {
+  /* A plain white page: the only boxes on it are the ones that mean something. */
+  background: var(--mantine-color-white);
+}
+
+/* The live readouts update every couple of seconds. Tabular figures keep the
+   elapsed time, the size and the rates from reflowing as their digits change,
+   which on a wall display reads as the panel twitching. */
+[data-mono], .mantine-Text-root[style*="monospace"] {
+  font-variant-numeric: tabular-nums;
+}
+
+/* A mirror whose link has gone is the one state that must catch the eye from
+   across the room, so the banner breathes rather than sitting still. Anyone who
+   finds movement worse than the risk can switch it off in the OS. */
+@media (prefers-reduced-motion: no-preference) {
+  [data-link-lost] {
+    animation: link-lost 2.4s ease-in-out infinite;
+  }
+}
+@keyframes link-lost {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.72; }
+}

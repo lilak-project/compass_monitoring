@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# Start the COMPASS DAQ monitoring mirror in the background.
+#
+#   ./start_server.sh                 port 8018
+#   ./start_server.sh --port 8019
+#
+# Read-only twice over: it reads one HTTP endpoint on the DAQ host and has no
+# path into the acquisition at all. Starting or stopping it cannot affect a run
+# in progress, and neither can anything a browser does to it.
+#
+# Any option is passed straight through to backend/run.py.
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# --instance <name> runs a SECOND panel from this same folder, watching another
+# machine: its own port, its own pid and log, and its own data directory — which
+# is where its source.json lives, so the two have independent targets. Changing
+# the machine ONE panel watches needs none of this; that is the Source tab.
+instance=""
+args=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --instance) instance="${2:-}"; shift 2 ;;
+    --instance=*) instance="${1#*=}"; shift ;;
+    *) args+=("$1"); shift ;;
+  esac
+done
+set -- "${args[@]+"${args[@]}"}"
+
+if [[ -n "$instance" ]]; then
+  if [[ ! "$instance" =~ ^[A-Za-z0-9_-]+$ ]]; then
+    echo "Instance name must be letters, digits, dashes or underscores." >&2
+    exit 1
+  fi
+  suffix=".$instance"
+  envfile="$here/instances/$instance.env"
+  # Read as KEY=VALUE, never sourced. An instance file is configuration and has
+  # no business executing shell -- and sourcing it also means an unquoted value
+  # with a space in it ("COMPASS_LABEL=second panel") runs as a command.
+  if [[ -f "$envfile" ]]; then
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
+      [[ "$line" =~ ^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]] || continue
+      key="${BASH_REMATCH[1]}"; value="${BASH_REMATCH[2]}"
+      value="${value%"${value##*[![:space:]]}"}"          # trailing whitespace
+      if [[ "$value" =~ ^\"(.*)\"$ || "$value" =~ ^\'(.*)\'$ ]]; then
+        value="${BASH_REMATCH[1]}"
+      fi
+      export "$key=$value"
+    done < "$envfile"
+  fi
+  export COMPASS_DATA_DIR="${COMPASS_DATA_DIR:-$here/backend/data-$instance}"
+else
+  suffix=""
+fi
+
+pidfile="$here/.compass_monitoring${suffix}.pid"
+logfile="$here/compass_monitoring${suffix}.server.log"
+
+if [[ -f "$pidfile" ]] && kill -0 "$(cat "$pidfile")" 2>/dev/null; then
+  echo "Already running as PID $(cat "$pidfile"). Stop it with ./stop_server.sh first." >&2
+  exit 1
+fi
+
+if [[ ! -d "$here/frontend/dist" ]]; then
+  echo "The UI is not built. Run: cd frontend && npm install && npm run build" >&2
+  exit 1
+fi
+
+cd "$here/backend"
+nohup python3 run.py ${COMPASS_PORT:+--port "$COMPASS_PORT"} "$@" >>"$logfile" 2>&1 &
+pid=$!
+echo "$pid" >"$pidfile"
+
+# Everything from here is reporting, and none of it may take the server down
+# with it. Piping this script into `head` closes its stdout early, and under
+# `set -o pipefail` the SIGPIPE that follows would abort the script after the
+# server had already been started -- leaving it running with nobody holding
+# the pid. So the rest is best-effort.
+set +e
+
+sleep 2
+tail -n 25 "$logfile" 2>/dev/null
+echo
+echo "PID $pid · log: $logfile"
+
+# Worth checking rather than assuming: a port already in use, or a syntax
+# error, exits within the two seconds above and would otherwise be reported
+# here as a successful start.
+if ! kill -0 "$pid" 2>/dev/null; then
+  echo
+  echo "It exited immediately. The reason is at the end of $logfile." >&2
+  rm -f "$pidfile"
+  exit 1
+fi
+exit 0
