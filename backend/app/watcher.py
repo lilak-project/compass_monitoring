@@ -68,6 +68,11 @@ HISTORY_SCHEMA = 2
 HISTORY_WRITE_INTERVAL = 15.0
 LINK_EVENTS = 50
 
+#: Write-rate samples kept for the portal's live tile sparkline. Sixty at a
+#: two-second poll is the last two minutes -- enough to show the shape of the
+#: rate, small enough that a wall polling every few seconds can carry it.
+RATE_HISTORY = 60
+
 #: How far the clock CoMPASS writes into `run_*_info.txt` and the clock the
 #: filesystem stamps on the data may disagree before it is a bug rather than
 #: rounding. They normally agree to under a second; a mislabelled timezone is at
@@ -198,6 +203,11 @@ class Watcher:
         #: Called with (watcher, record, detected_late_seconds).
         self.on_run_started: list = []
         self.on_run_ended: list = []
+
+        #: Recent write rates (bytes/s) for the live tile, oldest first. Cleared
+        #: when the run changes: a sparkline carrying the previous run's shape
+        #: into a new one would be drawing a fact that never happened.
+        self._rates: deque[float] = deque(maxlen=RATE_HISTORY)
         self._generation = -1
         self._host = ""
         self._paused = False
@@ -355,6 +365,7 @@ class Watcher:
                                                     src.live_file_window)
                 record["state"] = self._state(record, compass_running, latest_number)
                 record["duration_seconds"] = self._duration(record, remote_now)
+                record["elapsed_s"] = self._elapsed(record, remote_now)
                 self._history[key] = record
                 merged.append(record)
 
@@ -365,11 +376,25 @@ class Watcher:
 
             merged.sort(key=_sort_key, reverse=True)
             live = next((r for r in merged if r["state"] == "running"), None)
+            # The run CoMPASS has open, whether or not it wrote in the last few
+            # seconds. A DAQ at a low rate flushes in bursts -- 30 s of silence
+            # inside a perfectly healthy run is ordinary -- so "is a run open"
+            # (newest, no stop time, CoMPASS up) and "is it writing right now"
+            # are two different questions. Boundaries and the portal's live
+            # tile ask the first; the run rows ask the second.
+            current = live or next((r for r in merged if r["state"] == "armed"), None)
+            payload["_current_run"] = current
             payload["_live_run"] = live
             payload["_latest_run"] = merged[0] if merged else None
             payload["_compass_running"] = compass_running
 
-            boundaries = self._boundaries(live, remote_now)
+            boundaries = self._boundaries(current, remote_now)
+            if boundaries:
+                self._rates.clear()
+            if live is not None:
+                rate = (live.get("activity") or {}).get("write_rate_bps")
+                if rate is not None:
+                    self._rates.append(float(rate))
 
             self._payload = payload
             self._collected_at = _now()
@@ -399,6 +424,12 @@ class Watcher:
 
         Returns `(kind, record, detected_late_seconds)` in the order they
         happened -- an end before the start that replaced it.
+
+        A run that simply stopped writing for a while is NOT an end: the end of
+        a run is CoMPASS writing its stop time, a different run becoming the
+        open one, or CoMPASS going away -- all of which take the open run out
+        of `current`. Judging it by file activity alone put a false "run ended"
+        in the logbook every time a low-rate run paused between flushes.
 
         `detected_late_seconds` is how long after the fact this was noticed, and
         it is the reason a watcher may announce a boundary at all rather than
@@ -471,6 +502,34 @@ class Watcher:
         if compass_running and run.get("run_number") == latest_number:
             return "armed"
         return "stopped"
+
+    @staticmethod
+    def _elapsed(run: dict[str, Any], remote_now: float) -> float | None:
+        """How long this run has been going -- ESTIMATED when it has to be.
+
+        CoMPASS writes `run_N_info.txt`, and with it the start time, only when
+        the run STOPS. So a run in progress has no start time at all, which is
+        exactly when somebody wants to know how long it has been going.
+
+        The run directory's mtime stands in: CoMPASS creates the directory and
+        its first files when the run starts, and appending to a file afterwards
+        does not touch the directory. It is good to a few seconds, which is
+        what an elapsed readout needs.
+
+        Deliberately a SEPARATE field from `duration_seconds`, which stays None
+        until the real start time exists. An estimate is fine on a wall tile and
+        wrong in a logbook entry or a clock-skew check, so the two never share
+        a name.
+        """
+        exact = Watcher._duration(run, remote_now)
+        if exact is not None:
+            return exact
+        if run.get("state") != "running":
+            return None
+        started = run.get("dir_mtime")
+        if started is None:
+            return None
+        return max(0.0, remote_now - float(started))
 
     @staticmethod
     def _duration(run: dict[str, Any], remote_now: float) -> float | None:
@@ -646,7 +705,7 @@ class Watcher:
                 # word for it that cannot be misread as a measurement.
                 "system_state": "off" if not src.enabled else "unknown",
                 "daq_dirs": src.daq_dirs, "processes": [], "boards": [],
-                "live_run": None, "latest_run": None,
+                "live_run": None, "current_run": None, "latest_run": None,
                 "runs_known": len(self._history), "clock_skew": None,
                 "upstream_errors": [],
             }
@@ -669,11 +728,17 @@ class Watcher:
             "processes": payload.get("processes") or [],
             "boards": payload.get("boards") or [],
             "live_run": live,
+            "current_run": payload.get("_current_run"),
             "latest_run": latest,
             "upstream_errors": payload.get("errors") or [],
             "runs_known": len(self._history),
             "clock_skew": clock_skew(latest or live),
         }
+
+    def rate_history(self) -> list[float]:
+        """Recent write rates, oldest first, for the live tile's sparkline."""
+        with self._lock:
+            return list(self._rates)
 
     def runs(self, limit: int) -> list[dict[str, Any]]:
         with self._lock:
@@ -691,7 +756,8 @@ class Watcher:
 
     def current_run(self) -> dict[str, Any] | None:
         view = self.snapshot()
-        return view.get("live_run") or view.get("latest_run") or next(iter(self.runs(1)), None)
+        return (view.get("current_run") or view.get("live_run") or view.get("latest_run")
+                or next(iter(self.runs(1)), None))
 
 
 class Watchers:

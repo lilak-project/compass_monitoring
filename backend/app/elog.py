@@ -253,9 +253,10 @@ def status_reply(envelope: dict[str, Any], watch) -> dict[str, Any]:
             "fields": {"state": "none"},
         }
 
-    live = bool(view.get("live_run")
-                and view["live_run"].get("run_number") == run.get("run_number"))
-    state = "running" if run.get("state") == "running" or live else "finished"
+    # The open run counts as running even between flushes -- see watcher.py.
+    open_run = view.get("current_run") or view.get("live_run")
+    live = bool(open_run and open_run.get("run_number") == run.get("run_number"))
+    state = "running" if run.get("state") in ("running", "armed") or live else "finished"
 
     metrics = run.get("metrics") or {}
     activity = run.get("activity") or {}
@@ -318,7 +319,8 @@ def _pick_run(envelope: dict[str, Any], view: dict[str, Any], watch) -> dict[str
         found = watch.run(asked)
         if found is not None:
             return found
-    return view.get("live_run") or view.get("latest_run") or next(iter(watch.runs(1)), None)
+    return (view.get("current_run") or view.get("live_run") or view.get("latest_run")
+            or next(iter(watch.runs(1)), None))
 
 
 def _title(run: dict[str, Any], state: str, link: dict[str, Any]) -> str:

@@ -150,16 +150,148 @@ async def health() -> dict:
 
 @app.get("/api/live", tags=["meta"], summary="Compact numbers for the portal's live mode")
 async def live() -> dict:
-    items = []
-    for w in watchers.all():
-        v = w.snapshot()
-        run = v.get("live_run") or v.get("latest_run") or {}
-        running = v.get("system_state") == "running"
-        items.append({"label": ("run" if running else "last run") if len(watchers.all()) == 1 else f"{v['link']['title']} · " + ("run" if running else "last"),
-                      "value": str(run.get("run_number") or "—"), "unit": "",
-                      "state": "running" if running else ("idle" if v.get("system_state") == "idle" else "down"),
-                      "sub": v.get("system_state")})
-    return {"ok": True, "items": items or [{"label": "compass", "value": "—", "unit": "", "state": "off"}]}
+    """The run going, how long it has been going, and what it is writing.
+
+    The run NUMBER alone was the whole tile once, and during a run it never
+    changes -- so a card watching a perfectly healthy DAQ sat on "593" for an
+    hour and read as broken. What moves during a run is the elapsed time, the
+    size and the rate, so those are what the tile carries; the number is the
+    label on them.
+
+    Answers from the snapshot the poll thread already holds. Nothing here goes
+    near the DAQ host -- the wall polls this every few seconds per open card.
+    """
+    every = watchers.all()
+    many = len(every) > 1
+    items: list[dict] = []
+    notes: list[str] = []
+
+    for w in every:
+        view = w.snapshot()
+        link = view["link"]
+        name = link.get("title") or w.source_id
+        prefix = f"{name} · " if many else ""
+        # The OPEN run, not just the writing one: a low-rate DAQ pauses between
+        # flushes and the tile used to fall back to "last run" mid-run.
+        run = view.get("current_run") or view.get("live_run") or view.get("latest_run") or {}
+        number = run.get("run_number")
+        writing = bool(view.get("live_run"))
+        state = "running" if (view.get("current_run") or view.get("live_run")) else view.get("system_state")
+
+        # A reading that has stopped arriving must say so rather than showing
+        # its last value as if it were now -- the failure this tile is most
+        # likely to be looked at during.
+        if not link.get("fresh"):
+            age = link.get("age_seconds")
+            notes.append(f"{name}: {_ago(age)}" if many else _ago(age))
+
+        if state == "running":
+            # `elapsed_s` rather than `duration_seconds`: a run in progress has
+            # no start time until CoMPASS writes its info file at the stop, and
+            # a blank elapsed on a running tile is the thing that made this card
+            # look dead in the first place. Marked "~" because it is estimated
+            # from when the run directory appeared.
+            exact = run.get("duration_seconds")
+            elapsed = exact if exact is not None else run.get("elapsed_s")
+            # "~" on the figure itself: the tile has one line for the number
+            # and repeating it in the second line to carry a tilde would waste
+            # the only other line this tile has.
+            clock = _clock(elapsed)
+            if exact is None and elapsed is not None:
+                clock = "~" + clock
+            items.append({"label": f"{prefix}run", "value": str(number or "—"), "unit": "",
+                          "state": "running", "sub": _experiment(run),
+                          "title": f"{run.get('run_id', '')} · {run.get('daq_dir', '')}"})
+            quiet = (run.get("activity") or {}).get("seconds_since_update")
+            items.append({"label": f"{prefix}run time", "value": clock, "unit": "",
+                          "state": "running",
+                          "sub": ("" if exact is not None else "from folder time") if writing
+                                 else (f"no writes {int(quiet)} s" if quiet else "waiting")})
+            if not many:
+                size = run.get("total_size_bytes") or 0
+                items.append({"label": "written", "value": _mb(size), "unit": "MB",
+                              "state": "running"})
+                rates = w.rate_history()
+                if rates:
+                    items.append({"label": "rate", "value": f"{rates[-1] / 1e6:.2f}",
+                                  "unit": "MB/s", "state": "running",
+                                  "spark": [round(r, 1) for r in rates],
+                                  "spark_window": "2 min"})
+        else:
+            # Not running: the last run is the useful number, and whether
+            # CoMPASS is even up is the useful second line.
+            up = view.get("compass_running")
+            tone = ("idle" if state == "idle" else
+                    "off" if state == "off" else "down")
+            items.append({"label": f"{prefix}last run", "value": str(number or "—"),
+                          "unit": "",
+                          "state": tone,
+                          # "not connected" first: a disconnected source is
+                          # still holding its last snapshot, so `up` there means
+                          # "CoMPASS was up when we last looked", which read as
+                          # a live fact on the tile.
+                          "sub": ("not connected" if state == "off"
+                                  else "CoMPASS up" if up else "CoMPASS down")})
+            # How long it ran is the next thing anyone asks after which run it
+            # was, so it follows the number rather than leading it.
+            ran_for = run.get("duration_seconds")
+            if ran_for is not None:
+                items.append({"label": f"{prefix}run time", "value": _clock(ran_for),
+                              "unit": "", "state": tone, "sub": "last run"})
+
+    if not items:
+        items = [{"label": "compass", "value": "—", "unit": "", "state": "off"}]
+    answer: dict = {"ok": True, "items": items[:6]}
+    if notes:
+        answer["note"] = " · ".join(notes)
+    return answer
+
+
+def _clock(seconds) -> str:
+    """A run length the way a shifter reads one: 5:01, or 1:04:38 past an hour.
+
+    Not "3 min": the compass_remote panel beside this one already writes run
+    lengths this way, and two clocks on one wall disagreeing about their own
+    format is a small thing that costs a second every time.
+    """
+    if seconds is None:
+        return "—"
+    total = max(0, int(seconds))
+    hours, rest = divmod(total, 3600)
+    minutes, secs = divmod(rest, 60)
+    return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes}:{secs:02d}"
+
+
+def _experiment(run: dict) -> str:
+    """The experiment directory's name — which of the watched trees this run is
+    in, which the run number alone does not say."""
+    daq = str(run.get("daq_dir") or "")
+    if not daq:
+        return ""
+    parts = daq.rstrip("/").removesuffix("/DAQ").split("/")
+    return parts[-1] if parts else ""
+
+
+def _elapsed(seconds) -> str:
+    if seconds is None:
+        return ""
+    seconds = int(seconds)
+    if seconds < 90:
+        return f"{seconds} s"
+    if seconds < 5400:
+        return f"{seconds // 60} min"
+    return f"{seconds / 3600:.1f} h"
+
+
+def _ago(seconds) -> str:
+    return "no contact" if seconds is None else f"{_elapsed(seconds)} ago"
+
+
+def _mb(size_bytes) -> str:
+    megabytes = (size_bytes or 0) / 1e6
+    if megabytes >= 1000:
+        return f"{megabytes / 1000:,.2f} G"
+    return f"{megabytes:,.1f}"
 
 
 @app.get("/api/status", tags=["run"],
