@@ -545,7 +545,12 @@ def run_started(watch, run: dict[str, Any], late: float) -> None:
         log.debug("run %s start already pushed", run.get("run_number"))
         return
     number = run.get("run_number")
-    lines = [f"started: {_local(watch, run.get('started_at'))}"]
+    # CoMPASS writes run_N_info.txt — and with it the start time — only when the
+    # run STOPS, so a run that is going has no recorded start. A bare "-" read as
+    # a fault; saying why does not.
+    began = run.get("started_at")
+    lines = [f"started: {_local(watch, began)}" if began
+             else "started: (CoMPASS records the start time only when a run stops)"]
     if run.get("daq_dir"):
         lines.append(f"directory: {watch.link().get('host')}:{run['daq_dir']}")
     boards = run.get("boards") or watch.snapshot().get("boards") or []
