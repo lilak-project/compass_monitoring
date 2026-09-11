@@ -477,25 +477,17 @@ class Watcher:
         previous = self._samples.get(key)
 
         delta_bytes = delta_seconds = write_rate = None
-        grew = bool(previous and previous.get("grew"))
         if previous is not None:
             delta_bytes = size - previous["size"]
             delta_seconds = max(0.0, remote_now - previous["at"])
             if delta_seconds > 0:
                 write_rate = max(0.0, delta_bytes / delta_seconds)
-            if delta_bytes > 0:
-                grew = True
-        self._samples[key] = {"size": size, "at": remote_now, "grew": grew}
+        self._samples[key] = {"size": size, "at": remote_now}
 
         since = max(0.0, remote_now - modified) if modified else None
         return {
             "seconds_since_update": since,
             "recently_updated": bool(since is not None and since <= window),
-            # Whether this run has EVER put a byte on disk while we watched.
-            # A run that has is a real run and may go quiet for as long as it
-            # likes; one that never has is a directory CoMPASS created and
-            # walked away from.
-            "ever_grew": grew,
             "delta_bytes": delta_bytes,
             "delta_seconds": delta_seconds,
             "write_rate_bps": write_rate,
@@ -518,23 +510,22 @@ class Watcher:
             return "running"
         # Newest run, CoMPASS up, not writing this second: either set up and not
         # started yet, or an open run between flushes. Both are "the open run" —
-        # which is why boundaries watch `live or armed` and not `live` alone. A
-        # low-rate DAQ is silent for 30 s at a time inside a healthy run, and
-        # treating that as an end puts a false "finished" in the logbook.
+        # which is why boundaries watch `live or armed` and not `live` alone.
         #
-        # But not for ever. CoMPASS makes the run directory and the empty
-        # DataR_run_N.root the moment a run is set up, and if the operator then
-        # aborts, that folder sits there for the rest of the night with a stop
-        # time nobody ever wrote. Run 635 did exactly that: 358 bytes, created
-        # 20:53, still "running" on the wall at 20:56 with CoMPASS idle.
+        # HOW LONG a run may be silent and still be open is not ours to bound.
+        # Run 635 wrote 50 kB in 45 minutes with THIRTEEN MINUTE gaps between
+        # flushes, and it was a perfectly healthy run the whole time. Any
+        # timeout short enough to catch an abandoned run would have declared
+        # that one dead and put a false end in the logbook.
         #
-        # The two are told apart by whether the run has ever actually written
-        # anything. One that has may be silent as long as it likes; one that
-        # never has is given `max_quiet` and then let go.
+        # What CAN be said is that a run which has produced no data file at all
+        # is not taking data. CoMPASS creates DataR_run_N.root the moment
+        # acquisition starts, so a run directory holding nothing but
+        # settings.xml — run 634, made 20:51, never anything else — was set up
+        # and abandoned. That, and only that, is what `max_quiet` applies to.
         if compass_running and run.get("run_number") == latest_number:
-            activity = run.get("activity") or {}
-            quiet = activity.get("seconds_since_update")
-            if activity.get("ever_grew") or quiet is None or quiet <= max_quiet:
+            quiet = (run.get("activity") or {}).get("seconds_since_update")
+            if run.get("data_files") or quiet is None or quiet <= max_quiet:
                 return "armed"
         return "stopped"
 
@@ -734,7 +725,7 @@ class Watcher:
             return {
                 "now": _now().isoformat(), "source_id": self.source_id,
                 "link": link, "have_data": False,
-                "compass_running": None, "run_active": None,
+                "compass_running": None, "run_active": None, "writing": None,
                 # Not "stopped": we do not know that. A watcher that has never
                 # heard from its host knows nothing, and `unknown` is the only
                 # word for it that cannot be misread as a measurement.
@@ -746,6 +737,7 @@ class Watcher:
             }
 
         live = payload.get("_live_run")
+        current = payload.get("_current_run")
         latest = payload.get("_latest_run")
         running = payload.get("_compass_running")
         return {
@@ -756,8 +748,17 @@ class Watcher:
             "upstream_now": payload.get("now"),
             "service": {"name": "compass_monitoring", "source": "ssh"},
             "compass_running": running,
-            "run_active": live is not None,
-            "system_state": ("running" if live else "idle" if running else "stopped"),
+            # A run is ACTIVE when CoMPASS has one open, not when it happens to
+            # be flushing this second. Deriving this from `live` alone said
+            # "idle" for the thirteen minutes between run 635's flushes, on the
+            # tab, in /api/health, and to anything else reading this field --
+            # which is exactly the evidence that made a healthy run look dead.
+            "run_active": current is not None,
+            #: Flushing right now. The other half of the same question, kept
+            #: separate because they are answered differently and mean
+            #: different things.
+            "writing": live is not None,
+            "system_state": ("running" if current else "idle" if running else "stopped"),
             "daq_dirs": payload.get("daq_dirs") or src.daq_dirs,
             "global_settings": src.global_settings,
             "processes": payload.get("processes") or [],

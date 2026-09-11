@@ -203,10 +203,16 @@ async def live() -> dict:
                           "state": "running", "sub": _experiment(run),
                           "title": f"{run.get('run_id', '')} · {run.get('daq_dir', '')}"})
             quiet = (run.get("activity") or {}).get("seconds_since_update")
+            # A quiet spell is measured in whatever unit makes it readable: a
+            # low-rate run here flushes every thirteen minutes, and "no writes
+            # 786 s" is a number to decode rather than a fact to read.
+            gap = ("" if quiet is None else
+                   f"no writes {int(quiet)} s" if quiet < 120 else
+                   f"no writes {int(quiet // 60)} min")
             items.append({"label": f"{prefix}run time", "value": clock, "unit": "",
                           "state": "running",
                           "sub": ("" if exact is not None else "from folder time") if writing
-                                 else (f"no writes {int(quiet)} s" if quiet else "waiting")})
+                                 else (gap or "waiting")})
             if not many:
                 size = run.get("total_size_bytes") or 0
                 items.append({"label": "written", "value": _mb(size), "unit": "MB",

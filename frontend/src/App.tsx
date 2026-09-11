@@ -147,7 +147,9 @@ type Status = {
   processes: ProcessState[]
   boards: Board[]
   live_run: Run | null
+  current_run: Run | null
   latest_run: Run | null
+  writing?: boolean | null
   runs_known: number
 }
 
@@ -791,8 +793,12 @@ function tabTone(s: Status): { color: string; text: string } {
   if (state === "stale") return { color: "orange", text: "late" }
   if (s.compass_running === false) return { color: "red", text: "CoMPASS down" }
   if (s.run_active) {
-    const run = s.live_run?.run_number
-    return { color: "teal", text: run ? `run ${run} · running` : "running" }
+    // The OPEN run, not the writing one: between flushes there is no
+    // `live_run`, and reading the number from it left the tab saying "idle"
+    // in the middle of a perfectly healthy run.
+    const run = (s.current_run ?? s.live_run)?.run_number
+    const quiet = s.writing === false
+    return { color: "teal", text: run ? `run ${run} · ${quiet ? "open" : "running"}` : "running" }
   }
   const run = s.latest_run?.run_number
   return { color: "gray", text: run ? `run ${run} · idle` : "idle" }
