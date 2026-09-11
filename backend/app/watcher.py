@@ -363,7 +363,8 @@ class Watcher:
 
                 record["activity"] = self._activity(key, record, remote_now,
                                                     src.live_file_window)
-                record["state"] = self._state(record, compass_running, latest_number)
+                record["state"] = self._state(record, compass_running, latest_number,
+                                              src.armed_max_quiet)
                 record["duration_seconds"] = self._duration(record, remote_now)
                 record["elapsed_s"] = self._elapsed(record, remote_now)
                 self._history[key] = record
@@ -476,17 +477,25 @@ class Watcher:
         previous = self._samples.get(key)
 
         delta_bytes = delta_seconds = write_rate = None
+        grew = bool(previous and previous.get("grew"))
         if previous is not None:
             delta_bytes = size - previous["size"]
             delta_seconds = max(0.0, remote_now - previous["at"])
             if delta_seconds > 0:
                 write_rate = max(0.0, delta_bytes / delta_seconds)
-        self._samples[key] = {"size": size, "at": remote_now}
+            if delta_bytes > 0:
+                grew = True
+        self._samples[key] = {"size": size, "at": remote_now, "grew": grew}
 
         since = max(0.0, remote_now - modified) if modified else None
         return {
             "seconds_since_update": since,
             "recently_updated": bool(since is not None and since <= window),
+            # Whether this run has EVER put a byte on disk while we watched.
+            # A run that has is a real run and may go quiet for as long as it
+            # likes; one that never has is a directory CoMPASS created and
+            # walked away from.
+            "ever_grew": grew,
             "delta_bytes": delta_bytes,
             "delta_seconds": delta_seconds,
             "write_rate_bps": write_rate,
@@ -495,12 +504,38 @@ class Watcher:
 
     @staticmethod
     def _state(run: dict[str, Any], compass_running: bool,
-               latest_number: Any) -> str:
-        if compass_running and not run.get("stopped_at") \
-                and (run.get("activity") or {}).get("recently_updated"):
+               latest_number: Any, max_quiet: float = 180.0) -> str:
+        # A run CoMPASS has written a stop time for is over, full stop. This
+        # used to fall through to the `armed` branch whenever it was still the
+        # newest run, which kept it standing as the open run — so its end was
+        # not noticed until a LATER run appeared and took `latest_number` away
+        # from it. Run 616 stopped at 10:34:53 and reached the logbook at
+        # 10:46:45, arriving beside "Run 617" as though the two had happened
+        # together.
+        if run.get("stopped_at"):
+            return "stopped"
+        if compass_running and (run.get("activity") or {}).get("recently_updated"):
             return "running"
+        # Newest run, CoMPASS up, not writing this second: either set up and not
+        # started yet, or an open run between flushes. Both are "the open run" —
+        # which is why boundaries watch `live or armed` and not `live` alone. A
+        # low-rate DAQ is silent for 30 s at a time inside a healthy run, and
+        # treating that as an end puts a false "finished" in the logbook.
+        #
+        # But not for ever. CoMPASS makes the run directory and the empty
+        # DataR_run_N.root the moment a run is set up, and if the operator then
+        # aborts, that folder sits there for the rest of the night with a stop
+        # time nobody ever wrote. Run 635 did exactly that: 358 bytes, created
+        # 20:53, still "running" on the wall at 20:56 with CoMPASS idle.
+        #
+        # The two are told apart by whether the run has ever actually written
+        # anything. One that has may be silent as long as it likes; one that
+        # never has is given `max_quiet` and then let go.
         if compass_running and run.get("run_number") == latest_number:
-            return "armed"
+            activity = run.get("activity") or {}
+            quiet = activity.get("seconds_since_update")
+            if activity.get("ever_grew") or quiet is None or quiet <= max_quiet:
+                return "armed"
         return "stopped"
 
     @staticmethod

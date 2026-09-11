@@ -72,6 +72,10 @@ class Source:
     poll_interval: float = 2.0
     #: How recently a run's files must have changed for it to count as live.
     live_file_window: float = 20.0
+    #: How long a run that has NEVER written anything may sit as the open run
+    #: before it is taken to have been abandoned. A run that has written is not
+    #: subject to this at all -- it may pause as long as it likes.
+    armed_max_quiet: float = 180.0
     run_limit: int = 200
     process_matches: list[list[str]] = field(default_factory=lambda:
                                              [list(p) for p in DEFAULT_PROCESS_MATCHES])
@@ -183,6 +187,7 @@ def _clean(raw: dict[str, Any], source_id: str | None = None) -> Source:
         global_settings=settings,
         poll_interval=number("poll_interval", 2.0, 0.5, 300.0),
         live_file_window=number("live_file_window", 20.0, 1.0, 3600.0),
+        armed_max_quiet=number("armed_max_quiet", 180.0, 10.0, 86400.0),
         run_limit=int(number("run_limit", 200, 1, 5000)),
         process_matches=matches,
         label=str(raw.get("label") or "").strip()[:120],
