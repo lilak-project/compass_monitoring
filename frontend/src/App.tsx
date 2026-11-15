@@ -1,33 +1,23 @@
 import { useCallback, useEffect, useRef, useState } from "react"
+import { Table, Tooltip } from "@mantine/core"
 import {
-  Alert,
-  Badge,
-  Box,
-  Card,
-  Code,
-  Container,
-  Group,
-  Paper,
-  ScrollArea,
-  SegmentedControl,
-  Stack,
-  Table,
-  Text,
-  Title,
-  Tooltip,
-  UnstyledButton,
-} from "@mantine/core"
-import {
-  AlertTriangle,
-  Clock,
-  Cpu,
-  Gauge,
-  HardDrive,
-  Link2Off,
-  Radio,
-  Satellite,
-  Settings,
-} from "lucide-react"
+  Brand,
+  Choice,
+  Events,
+  Flags,
+  Hold,
+  NoticeLine,
+  Panel,
+  Readout,
+  Screen,
+  Spacer,
+  StateDot,
+  Tabs,
+  Tag,
+  ThemeSwitch,
+  type TabItem,
+  type Tone,
+} from "@neon"
 
 import SourcePanel from "./SourcePanel.tsx"
 
@@ -217,16 +207,50 @@ function experiment(daqDir: string | null | undefined): string {
   return parts[parts.length - 1] || daqDir
 }
 
-const LINK_COLOR: Record<LinkState, string> = {
-  live: "teal",
-  stale: "orange",
-  offline: "red",
-  // Grey, deliberately. Nobody asked this to watch anything, so nothing is
-  // wrong, and a red badge would send someone looking for a fault there isn't.
-  off: "gray",
-}
+/** The link's words, every one reserved where it is shown (NEON rule 5). */
+const LINK_WORDS = ["link live", "link late", "no contact", "not connected", "panel unreachable"]
 
+/** Remembered per browser: a controller who chose to just watch stays watching. */
+const MODE_KEY = "compass.mode"
+type Mode = "control" | "monitor"
+/** A portal role change reaches the page within this. */
+const ME_INTERVAL = 30000
+
+/**
+ * One service, two modes. Control chooses which machines are watched (the
+ * Sources settings); monitoring watches. Who may control is the server's call
+ * (/api/me, enforced on every write); anyone who may can step down to Monitor.
+ */
 export default function App() {
+  const [me, setMe] = useState<{ control: boolean } | null>(null)
+  const [chosenMode, setChosenMode] = useState<Mode>(() => {
+    try {
+      return window.localStorage.getItem(MODE_KEY) === "monitor" ? "monitor" : "control"
+    } catch {
+      return "control"
+    }
+  })
+  const mayControl = me?.control ?? false
+  const control = mayControl && chosenMode === "control"
+  useEffect(() => {
+    const ask = () =>
+      fetch("api/me")
+        .then((r) => (r.ok ? r.json() : null))
+        .then((m) => m && setMe(m))
+        .catch(() => undefined)
+    ask()
+    const timer = setInterval(ask, ME_INTERVAL)
+    return () => clearInterval(timer)
+  }, [])
+  const chooseMode = (next: Mode) => {
+    setChosenMode(next)
+    try {
+      window.localStorage.setItem(MODE_KEY, next)
+    } catch {
+      /* it just will not be remembered */
+    }
+  }
+
   const [sources, setSources] = useState<Status[]>([])
   const [activeId, setActiveId] = useState<string | null>(null)
   const [runs, setRuns] = useState<Run[]>([])
@@ -315,143 +339,126 @@ export default function App() {
   const rich = depth === "rich"
 
   // Everything about the DAQ on this page came over a LAN hop that can be down,
-  // so when it is, the numbers are dimmed as one. Hiding them would be worse —
-  // the last known state of a DAQ is exactly what you want at 3am — but showing
+  // so when it is, the numbers are dimmed as one. Hiding them would be worse --
+  // the last known state of a DAQ is exactly what you want at 3am -- but showing
   // them at full strength would be a lie told in typography.
   const dim = link && !link.fresh ? 0.55 : 1
+  const page = tab === "sources" && control ? "sources" : "monitor"
 
-  return (
-    <Container size="xl" py="lg">
-      <Group justify="space-between" align="flex-end" mb="md" wrap="wrap">
-        <Box>
-          <Title order={2}>COMPASS DAQ</Title>
-          <Text size="sm" c="dimmed">
-            {sources.length > 1
-              ? `${sources.length} machines · read over ssh · read-only`
-              : `${link?.remote_hostname ?? link?.host ?? "…"} · read over ssh · read-only`}
-          </Text>
-        </Box>
-        <Group gap="xs">
-          <SegmentedControl
-            size="xs"
-            value={depth}
-            onChange={(value) => setDepth(value as Depth)}
-            data={[
-              { label: "Minimum", value: "min" },
-              { label: "Rich", value: "rich" },
-            ]}
-          />
-          <Badge
-            size="lg"
-            variant={connected ? "light" : "filled"}
-            color={connected ? "gray" : "red"}
-          >
-            {connected ? "panel connected" : "panel unreachable"}
-          </Badge>
-          <Tooltip
-            label={
-              link?.fresh
-                ? `updated ${shortAge(link.age_seconds)} ago · ${Math.round(link.latency_ms ?? 0)} ms`
-                : link?.error ?? "no upstream"
-            }
-          >
-            <Badge
-              size="lg"
-              color={LINK_COLOR[link?.state ?? "offline"]}
-              variant={link?.fresh || link?.state === "off" ? "light" : "filled"}
-              leftSection={link?.fresh ? <Satellite size={13} /> : <Link2Off size={13} />}
-            >
-              {link?.state === "off"
-                ? "not connected"
-                : link?.fresh
-                  ? "link live"
-                  : `link ${link?.state ?? "offline"}`}
-            </Badge>
-          </Tooltip>
-          <Badge
-            size="lg"
-            color={status?.compass_running ? "teal" : "red"}
-            variant={status?.compass_running ? "light" : "filled"}
-          >
-            {status?.compass_running === null || status?.compass_running === undefined
-              ? "CoMPASS unknown"
-              : status.compass_running
-                ? "CoMPASS up"
-                : "CoMPASS down"}
-          </Badge>
-        </Group>
-      </Group>
+  const pick = (id: string) => {
+    if (id === SOURCES_TAB) return setTab("sources")
+    setActiveId(id)
+    setTab("monitor")
+    // Which machine the SERVICE treats as current is a setting: only a
+    // controller moves it. A watcher's pick stays in their page.
+    if (control) void fetch(`api/sources/${encodeURIComponent(id)}/activate`, { method: "POST" })
+  }
 
-      {/* ── The link, when it is not simply working ───────────────────────── */}
-      {link?.state === "off" && (
-        <Alert color="gray" icon={<Link2Off size={18} />} mb="md"
-               title="Not connected — nothing is being polled">
-          <Text size="sm">
-            {status?.have_data
-              ? `Everything below is the last thing seen on ${
-                  link.remote_hostname ?? link.host
-                }, ${shortAge(link.age_seconds)} old. Settings and run history are kept.`
-              : "Open the Source tab to choose a machine to watch."}
-          </Text>
-        </Alert>
-      )}
+  const tabs: TabItem[] = [
+    ...sources.map((s) => {
+      const tone = tabTone(s)
+      return { value: s.source_id, label: s.link?.title || s.link?.host || s.source_id, state: tone.text, tone: tone.tone }
+    }),
+    ...(control ? [{ value: SOURCES_TAB, label: "Sources" }] : []),
+  ]
 
-      {link && !link.fresh && link.state !== "off" && (
-        <Alert
-          color={LINK_COLOR[link.state]}
-          icon={<AlertTriangle size={18} />}
-          mb="md"
-          data-link-lost={link.state === "offline" ? "" : undefined}
-          title={
+  // The one line about the link (NEON rule 5): what is wrong with it, worst
+  // first, or that it is fine.
+  const linkLine: { tone: "alarm" | "warn" | null; text: string; more?: React.ReactNode } = !link
+    ? { tone: null, text: "Waiting for the first update…" }
+    : link.state === "off"
+      ? {
+          tone: null,
+          text: status?.have_data
+            ? `Not connected — nothing is being polled. Below is the last seen on ${link.remote_hostname ?? link.host}, ${shortAge(link.age_seconds)} old.`
+            : "Not connected — choose a machine to watch on the Sources tab.",
+        }
+      : !link.fresh
+        ? {
+            tone: link.state === "offline" || link.internal ? "alarm" : "warn",
             // Blaming the machine for our own fault sends people to the wrong
-            // room. It has happened: a stale path after the service directory
-            // was moved read on screen as "the DAQ host did not answer".
-            link.internal
+            // room: say which side failed.
+            text: link.internal
               ? `The monitoring service is failing — ${link.host} is not the problem`
               : link.state === "offline"
                 ? `No contact with ${link.host} — everything below is ${shortAge(link.age_seconds)} old`
-                : `${link.host} is late — last update ${shortAge(link.age_seconds)} ago`
+                : `${link.host} is late — last update ${shortAge(link.age_seconds)} ago`,
+            more: (
+              <>
+                <div>
+                  {link.error ?? "the DAQ host did not answer"}
+                  {link.consecutive_failures > 1 && ` · ${link.consecutive_failures} failed polls in a row`}
+                </div>
+                {link.hint ? <div>{link.hint}</div> : null}
+                {link.detail ? <pre style={{ margin: "6px 0 0", whiteSpace: "pre-wrap" }}>{link.detail}</pre> : null}
+              </>
+            ),
           }
-        >
-          <Stack gap={6}>
-            <Text size="sm">
-              {link.error ?? "the DAQ host did not answer"}
-              {link.consecutive_failures > 1 &&
-                ` · ${link.consecutive_failures} failed polls in a row`}
-            </Text>
-            {/* The one thing worth putting on screen is what to do next. ssh
-                fails in a handful of distinct ways — an untrusted host key, a
-                key that was never installed, a machine that is simply off — and
-                each has a different fix, so the backend names it rather than
-                printing "exit 255". */}
-            {link.hint && <Text size="sm">{link.hint}</Text>}
-            {link.detail && (
-              <Code block style={{ whiteSpace: "pre-wrap", fontSize: 12 }}>
-                {link.detail}
-              </Code>
-            )}
-          </Stack>
-        </Alert>
-      )}
+        : status?.clock_skew
+          ? {
+              tone: "warn",
+              text: `Run times on ${link.remote_hostname ?? link.host} are ${status.clock_skew.hours > 0 ? "ahead of" : "behind"} the files by ${Math.abs(status.clock_skew.hours).toFixed(1)} h`,
+              more: status.clock_skew.detail,
+            }
+          : { tone: null, text: `Link live · updated ${shortAge(link.age_seconds)} ago · ${Math.round(link.latency_ms ?? 0)} ms` }
 
-      {/* The machines, as tabs. Deliberately large: the earlier version put this
-          in a small segmented control in the header and it was missed entirely,
-          which is the whole reason this row looks the way it does. Each tab
-          carries its own state, so a machine that stopped while you were
-          looking at another one says so without being opened. */}
-      <SourceTabs
-        sources={sources}
-        activeId={activeId}
-        tab={tab}
-        onPick={(id) => {
-          setActiveId(id)
-          setTab("monitor")
-          void fetch(`api/sources/${encodeURIComponent(id)}/activate`, { method: "POST" })
-        }}
-        onSettings={() => setTab("sources")}
-      />
+  const linkWord = !connected
+    ? "panel unreachable"
+    : link?.state === "off"
+      ? "not connected"
+      : link?.fresh
+        ? "link live"
+        : link?.state === "stale"
+          ? "link late"
+          : "no contact"
+  const linkTone: Tone = !connected || (link && !link.fresh && link.state !== "off") ? (link?.state === "stale" ? "warn" : "alarm") : link?.state === "off" ? "idle" : "ok"
 
-      {tab === "sources" && (
+  return (
+    <Screen
+      top={
+        <>
+          {/* Monitoring is stated, not implied by missing buttons. */}
+          <Brand name="COMPASS" readOnly={!control} />
+          <Tabs items={tabs} value={page === "sources" ? SOURCES_TAB : (activeId ?? "")} onChange={pick} />
+          <Spacer />
+          <span title={link?.fresh ? `updated ${shortAge(link.age_seconds)} ago · ${Math.round(link.latency_ms ?? 0)} ms` : (link?.error ?? undefined)}>
+            <StateDot tone={linkTone} reserve={LINK_WORDS}>
+              {linkWord}
+            </StateDot>
+          </span>
+          <StateDot
+            tone={status?.compass_running ? "ok" : status?.compass_running === false ? "alarm" : "idle"}
+            reserve={["CoMPASS up", "CoMPASS down", "CoMPASS unknown"]}
+          >
+            {status?.compass_running == null ? "CoMPASS unknown" : status.compass_running ? "CoMPASS up" : "CoMPASS down"}
+          </StateDot>
+          {/* A shifter glancing at a wall wants the run and whether anything is
+              red; someone debugging wants the boards, the processes and the link. */}
+          <Choice
+            small
+            value={depth}
+            onChange={setDepth}
+            options={[
+              { label: "Minimum", value: "min" as Depth },
+              { label: "Rich", value: "rich" as Depth },
+            ]}
+          />
+          {mayControl ? (
+            <Choice
+              small
+              options={[
+                { value: "control", label: "Control" },
+                { value: "monitor", label: "Monitor" },
+              ]}
+              value={control ? "control" : "monitor"}
+              onChange={chooseMode}
+            />
+          ) : null}
+          <ThemeSwitch />
+        </>
+      }
+    >
+      {page === "sources" ? (
         <SourcePanel
           activeId={activeId}
           onChanged={() => {
@@ -462,468 +469,221 @@ export default function App() {
             setTab("monitor")
           }}
         />
-      )}
+      ) : (
+        <div className="cp-stack">
+          <NoticeLine tone={linkLine.tone} more={linkLine.more}>
+            {linkLine.text}
+          </NoticeLine>
 
-      {tab === "monitor" && status && (
-      <>
-      {/* ── The DAQ host's clocks disagreeing ─────────────────────────────── */}
-      {status?.clock_skew && (
-        <Alert
-          color="yellow"
-          icon={<Clock size={18} />}
-          mb="md"
-          title={`Run times on ${link?.remote_hostname ?? link?.host ?? "the DAQ host"} are ${
-            status.clock_skew.hours > 0 ? "ahead of" : "behind"
-          } the files by ${Math.abs(status.clock_skew.hours).toFixed(1)} h`}
-        >
-          <Text size="sm">{status.clock_skew.detail}</Text>
-        </Alert>
-      )}
-
-      <Box style={{ opacity: dim, transition: "opacity 300ms" }}>
-        {/* ── The run ────────────────────────────────────────────────────── */}
-        <Card withBorder radius="md" padding="lg" mb="md">
-          {shown ? (
-            <Stack gap="sm">
-              <Group justify="space-between" align="flex-start">
-                <Group gap="sm" align="center">
-                  <Radio
-                    size={26}
-                    color={
-                      live
-                        ? "var(--mantine-color-teal-6)"
-                        : "var(--mantine-color-gray-5)"
+          <div className="cp-stack cp-dim" style={{ opacity: dim }}>
+            {/* ── The run: the same box whether one is going or not ──────── */}
+            <Panel
+              title={
+                // What the run IS -- its number, its experiment, when it began --
+                // as fixed tags; the number lit while the run is open (rule 4).
+                <span className="cp-tags">
+                  Run
+                  <Tag label="RUN" on={!!live}>{shown ? shown.run_number : "—"}</Tag>
+                  <Tag label="EXPERIMENT">{shown ? experiment(shown.daq_dir) : "—"}</Tag>
+                  <Tag label="STARTED">
+                    <Hold reserve={["8888. 88. 88. 오후 88:88:88", "—"]}>{shown ? localTime(shown.started_at) : "—"}</Hold>
+                  </Tag>
+                </span>
+              }
+              actions={
+                <StateDot tone={live ? "ok" : "idle"} reserve={["running", "finished", "no run on record", "waiting…"]}>
+                  {live ? "running" : shown ? (shown.state ?? "finished") : status?.have_data ? "no run on record" : "waiting…"}
+                </StateDot>
+              }
+            >
+              <div className="cp-stack">
+                <div className="cp-row">
+                  <Readout label="Length" value={<Hold reserve={["88h 88m"]}>{shown ? humanDuration(shown.duration_seconds) : "—"}</Hold>} />
+                  <Readout label="Written" value={<Hold reserve={["888.8 GB"]}>{shown ? humanSize(shown.total_size_bytes) : "—"}</Hold>} />
+                  <Readout
+                    label="Write rate"
+                    value={
+                      <Hold reserve={["888.8 MB/s", "measuring…"]}>
+                        {shown?.activity?.write_rate_bps ? `${humanSize(shown.activity.write_rate_bps)}/s` : live ? "measuring…" : "—"}
+                      </Hold>
                     }
                   />
-                  <Title order={1} style={{ lineHeight: 1 }}>
-                    Run {shown.run_number}
-                  </Title>
-                  <Badge color={live ? "teal" : "gray"} size="lg" variant="light">
-                    {live ? "running" : (shown.state ?? "finished")}
-                  </Badge>
-                  {!live && (
-                    <Text size="sm" c="dimmed">
-                      most recent · nothing is taking data
-                    </Text>
-                  )}
-                </Group>
-                <Stack gap={0} align="flex-end">
-                  <Text size="sm" c="dimmed">
-                    started {localTime(shown.started_at)}
-                  </Text>
-                  {shown.stopped_at && (
-                    <Text size="sm" c="dimmed">
-                      stopped {localTime(shown.stopped_at)}
-                    </Text>
-                  )}
-                </Stack>
-              </Group>
+                  <Readout
+                    label="Channels"
+                    value={
+                      <Hold reserve={["88 / 88"]}>
+                        {shown?.metrics?.channels_active == null ? "—" : `${shown.metrics.channels_active} / ${shown.metrics.channels_total ?? "?"}`}
+                      </Hold>
+                    }
+                  />
+                  <span title={shown?.metrics?.hot_channel?.name ?? undefined}>
+                    <Readout label="Hot channel" value={<Hold reserve={["888,888 cps"]}>{humanRate(shown?.metrics?.hot_channel?.input_rate_cps)}</Hold>} />
+                  </span>
+                  <Readout label="Dead time" value={<Hold reserve={["88.888%"]}>{shown?.metrics?.hot_channel?.dead_time ?? "—"}</Hold>} />
+                </div>
+                {/* One line either way: the files, or that there are none. */}
+                <div className={`cp-files${shown && (shown.data_files?.length ?? 0) === 0 ? " tone-text-warn" : ""}`}>
+                  {!shown
+                    ? "—"
+                    : (shown.data_files?.length ?? 0) === 0
+                      ? "No data file on disk for this run."
+                      : shown.data_files.map((f) => `${f.name} (${humanSize(f.size_bytes)})`).join("  ·  ")}
+                </div>
+              </div>
+            </Panel>
 
-              <Paper withBorder radius="sm" p="xs" bg="var(--mantine-color-gray-0)">
-                <Text size="sm" ff="monospace">
-                  {experiment(shown.daq_dir)} · {shown.run_id}
-                </Text>
-              </Paper>
+            {/* ── The boards ─────────────────────────────────────────────── */}
+            {(status?.boards?.length ?? 0) > 0 && (
+              <Panel title="Digitisers">
+                <div className="cp-boards">
+                  {status!.boards.map((board, index) => (
+                    <div key={`${board.id}-${index}`} className={`cp-board${board.connected ? "" : " off"}`}>
+                      <div className="cp-board-head">
+                        <span className={board.connected ? "tone-text-ok" : "tone-text-alarm"}>{board.model}</span>
+                        <b className="tabular">#{board.serial_number}</b>
+                        {/* A digitiser that is hot is the thing that will end the
+                            run in an hour's time: the temperature sits by the name. */}
+                        <Temperature label="board" value={board.temperature_c} warn={55} />
+                        <Temperature label="core" value={board.core_temperature_c} warn={85} />
+                      </div>
+                      {rich ? (
+                        <span className="faint tabular">
+                          {board.ip_address} · fw {board.firmware ?? "?"} · {board.active ? "active" : "inactive"}
+                        </span>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              </Panel>
+            )}
 
-              <Group gap="xl">
-                <Metric label="length" value={humanDuration(shown.duration_seconds)} />
-                <Metric label="written" value={humanSize(shown.total_size_bytes)} />
-                <Metric
-                  label="write rate"
-                  value={
-                    shown.activity?.write_rate_bps
-                      ? `${humanSize(shown.activity.write_rate_bps)}/s`
-                      : live
-                        ? "measuring…"
-                        : "—"
-                  }
+            {/* ── The processes on the DAQ host ──────────────────────────── */}
+            {rich && (status?.processes?.length ?? 0) > 0 && (
+              <Panel title={`Processes on ${link?.remote_hostname ?? link?.host ?? "the DAQ host"}`}>
+                <Flags
+                  items={status!.processes.map((process) => ({
+                    label: process.label,
+                    on: process.running,
+                    tone: process.running ? ("ok" as const) : ("alarm" as const),
+                    title: process.running ? `pid ${process.pid} · since ${localTime(process.started_at)}` : "not running",
+                  }))}
                 />
-                <Metric
-                  label="channels"
-                  value={
-                    shown.metrics?.channels_active === null ||
-                    shown.metrics?.channels_active === undefined
-                      ? "—"
-                      : `${shown.metrics.channels_active} / ${shown.metrics.channels_total ?? "?"}`
-                  }
-                />
-                <Metric
-                  label="hot channel"
-                  value={humanRate(shown.metrics?.hot_channel?.input_rate_cps)}
-                  hint={shown.metrics?.hot_channel?.name ?? undefined}
-                />
-                <Metric
-                  label="dead time"
-                  value={shown.metrics?.hot_channel?.dead_time ?? "—"}
-                />
-              </Group>
+              </Panel>
+            )}
 
-              {rich && (shown.data_files?.length ?? 0) > 0 && (
-                <Text size="xs" c="dimmed" ff="monospace">
-                  {shown.data_files
-                    .map((f) => `${f.name} (${humanSize(f.size_bytes)})`)
-                    .join("  ·  ")}
-                </Text>
-              )}
-              {(shown.data_files?.length ?? 0) === 0 && (
-                <Text size="sm" c="orange.7">
-                  No data file on disk for this run.
-                </Text>
-              )}
-            </Stack>
-          ) : (
-            <Group gap="sm">
-              <HardDrive size={22} color="var(--mantine-color-gray-5)" />
-              <Text size="lg" c="dimmed">
-                {status?.have_data ? "No run on record" : "Waiting for the first update…"}
-              </Text>
-            </Group>
-          )}
-        </Card>
-
-        {/* ── The boards ─────────────────────────────────────────────────── */}
-        {(status?.boards?.length ?? 0) > 0 && (
-          <Card withBorder radius="md" padding="md" mb="md">
-            <Group gap="xs" mb="xs">
-              <Cpu size={16} />
-              <Text size="sm" fw={600}>
-                Digitisers
-              </Text>
-            </Group>
-            <Group gap="sm">
-              {status!.boards.map((board, index) => (
-                <Paper
-                  key={`${board.id}-${index}`}
-                  withBorder
-                  radius="sm"
-                  p="xs"
-                  bg={
-                    board.connected
-                      ? "var(--mantine-color-gray-0)"
-                      : "var(--mantine-color-red-0)"
-                  }
-                >
-                  <Group gap="xs" align="center">
-                    <Badge
-                      color={board.connected ? "teal" : "red"}
-                      variant={board.connected ? "light" : "filled"}
-                      size="sm"
-                    >
-                      {board.model}
-                    </Badge>
-                    <Text size="sm" fw={600} ff="monospace">
-                      #{board.serial_number}
-                    </Text>
-                    {/* A digitiser that is hot is the thing that will end the
-                        run in an hour's time, so the temperature sits beside
-                        the name rather than in a tooltip. */}
-                    <Temperature label="board" value={board.temperature_c} warn={55} />
-                    <Temperature label="core" value={board.core_temperature_c} warn={85} />
-                  </Group>
-                  {rich && (
-                    <Text size="xs" c="dimmed" ff="monospace" mt={4}>
-                      {board.ip_address} · fw {board.firmware ?? "?"} ·{" "}
-                      {board.active ? "active" : "inactive"}
-                    </Text>
-                  )}
-                </Paper>
-              ))}
-            </Group>
-          </Card>
-        )}
-
-        {/* ── The processes on the DAQ host ──────────────────────────────── */}
-        {rich && (status?.processes?.length ?? 0) > 0 && (
-          <Card withBorder radius="md" padding="md" mb="md">
-            <Text size="sm" fw={600} mb="xs">
-              Processes on {link?.remote_hostname ?? link?.host ?? "the DAQ host"}
-            </Text>
-            <Group gap="xs">
-              {status!.processes.map((process) => (
-                <Tooltip
-                  key={process.label}
-                  label={
-                    process.running
-                      ? `pid ${process.pid} · since ${localTime(process.started_at)}`
-                      : "not running"
-                  }
-                >
-                  <Badge
-                    color={process.running ? "teal" : "red"}
-                    variant={process.running ? "light" : "filled"}
-                    size="sm"
-                  >
-                    {process.label}
-                  </Badge>
-                </Tooltip>
-              ))}
-            </Group>
-          </Card>
-        )}
-
-        {/* ── Every run ──────────────────────────────────────────────────── */}
-        <Card withBorder radius="md" padding="md">
-          <Group justify="space-between" mb="xs">
-            <Text size="sm" fw={600}>
-              Runs · newest first
-            </Text>
-            {/* Said out loud because it is the reason this panel exists: the
-                catalogue is kept HERE, so it outlives the watcher's 200-run
-                window and its host being rebooted. */}
-            <Text size="xs" c="dimmed">
-              {status?.runs_known ?? 0} kept on this machine
-            </Text>
-          </Group>
-          <ScrollArea.Autosize mah={520}>
-            <Table stickyHeader highlightOnHover verticalSpacing="xs" fz="sm">
-              <Table.Thead>
-                <Table.Tr>
-                  <Table.Th w={70}>Run</Table.Th>
-                  {rich && <Table.Th w={210}>Experiment</Table.Th>}
-                  <Table.Th w={190}>Started</Table.Th>
-                  <Table.Th w={100}>Length</Table.Th>
-                  <Table.Th w={110}>Size</Table.Th>
-                  {rich && <Table.Th w={90}>Channels</Table.Th>}
-                  <Table.Th w={130}>Hot channel</Table.Th>
-                  <Table.Th w={100}>Dead time</Table.Th>
-                </Table.Tr>
-              </Table.Thead>
-              <Table.Tbody>
-                {runs.map((run) => {
-                  const isLive =
-                    live?.run_number === run.run_number && live?.daq_dir === run.daq_dir
-                  return (
-                    <Table.Tr key={`${run.daq_dir}#${run.run_number}`}>
-                      <Table.Td>
-                        <Group gap={6} wrap="nowrap">
-                          <Text fw={600}>{run.run_number}</Text>
-                          {isLive && (
-                            <Badge size="xs" color="teal" variant="light">
-                              live
-                            </Badge>
-                          )}
-                        </Group>
-                      </Table.Td>
-                      {rich && (
-                        <Table.Td>
-                          <Text size="xs" ff="monospace">
-                            {experiment(run.daq_dir)}
-                          </Text>
-                        </Table.Td>
-                      )}
-                      <Table.Td>{localTime(run.started_at)}</Table.Td>
-                      <Table.Td>{humanDuration(run.duration_seconds)}</Table.Td>
-                      <Table.Td>
-                        {run.total_size_bytes ? (
-                          humanSize(run.total_size_bytes)
-                        ) : (
-                          <Text span c="dimmed" size="xs">
-                            no file
-                          </Text>
-                        )}
-                      </Table.Td>
-                      {rich && (
-                        <Table.Td>
-                          {run.metrics?.channels_active ?? "—"}
-                          <Text span c="dimmed" size="xs">
-                            {run.metrics?.channels_total
-                              ? ` / ${run.metrics.channels_total}`
-                              : ""}
-                          </Text>
-                        </Table.Td>
-                      )}
-                      <Table.Td>
-                        <Tooltip
-                          label={run.metrics?.hot_channel?.name ?? "no channel data"}
-                          disabled={!run.metrics?.hot_channel?.name}
-                        >
-                          <Text size="sm" ff="monospace">
-                            {humanRate(run.metrics?.hot_channel?.input_rate_cps)}
-                          </Text>
-                        </Tooltip>
-                      </Table.Td>
-                      <Table.Td>
-                        <Text size="sm" ff="monospace">
-                          {run.metrics?.hot_channel?.dead_time ?? "—"}
-                        </Text>
-                      </Table.Td>
+            {/* ── Every run ──────────────────────────────────────────────── */}
+            <Panel
+              title="Runs · newest first"
+              // The catalogue is kept HERE, so it outlives the watcher's window
+              // and its host being rebooted.
+              actions={<span className="faint">{status?.runs_known ?? 0} kept on this machine</span>}
+            >
+              <div className="cp-runs">
+                <Table stickyHeader highlightOnHover verticalSpacing="xs">
+                  <Table.Thead>
+                    <Table.Tr>
+                      <Table.Th w={90}>Run</Table.Th>
+                      {rich && <Table.Th w={210}>Experiment</Table.Th>}
+                      <Table.Th w={190}>Started</Table.Th>
+                      <Table.Th w={100}>Length</Table.Th>
+                      <Table.Th w={110}>Size</Table.Th>
+                      {rich && <Table.Th w={90}>Channels</Table.Th>}
+                      <Table.Th w={130}>Hot channel</Table.Th>
+                      <Table.Th w={100}>Dead time</Table.Th>
                     </Table.Tr>
-                  )
-                })}
-              </Table.Tbody>
-            </Table>
-          </ScrollArea.Autosize>
-        </Card>
-      </Box>
+                  </Table.Thead>
+                  <Table.Tbody>
+                    {runs.map((run) => {
+                      const isLive = live?.run_number === run.run_number && live?.daq_dir === run.daq_dir
+                      return (
+                        <Table.Tr key={`${run.daq_dir}#${run.run_number}`}>
+                          <Table.Td>
+                            <b className="tabular">{run.run_number}</b>
+                            {isLive ? <span className="tone-text-ok"> live</span> : null}
+                          </Table.Td>
+                          {rich && <Table.Td className="tabular">{experiment(run.daq_dir)}</Table.Td>}
+                          <Table.Td className="tabular">{localTime(run.started_at)}</Table.Td>
+                          <Table.Td className="tabular">{humanDuration(run.duration_seconds)}</Table.Td>
+                          <Table.Td className="tabular">
+                            {run.total_size_bytes ? humanSize(run.total_size_bytes) : <span className="faint">no file</span>}
+                          </Table.Td>
+                          {rich && (
+                            <Table.Td className="tabular">
+                              {run.metrics?.channels_active ?? "—"}
+                              <span className="faint">{run.metrics?.channels_total ? ` / ${run.metrics.channels_total}` : ""}</span>
+                            </Table.Td>
+                          )}
+                          <Table.Td className="tabular">
+                            <Tooltip label={run.metrics?.hot_channel?.name ?? "no channel data"} disabled={!run.metrics?.hot_channel?.name}>
+                              <span>{humanRate(run.metrics?.hot_channel?.input_rate_cps)}</span>
+                            </Tooltip>
+                          </Table.Td>
+                          <Table.Td className="tabular">{run.metrics?.hot_channel?.dead_time ?? "—"}</Table.Td>
+                        </Table.Tr>
+                      )
+                    })}
+                  </Table.Tbody>
+                </Table>
+              </div>
+            </Panel>
+          </div>
 
-      {/* ── When the link last changed ─────────────────────────────────────── */}
-      {rich && (link?.events?.length ?? 0) > 0 && (
-        <Card withBorder radius="md" padding="md" mt="md">
-          <Group gap="xs" mb="xs">
-            <Gauge size={16} />
-            <Text size="sm" fw={600}>
-              Link to {link!.target}
-            </Text>
-            <Text size="xs" c="dimmed">
-              {link!.polls_ok} of {link!.polls} polls answered
-              {link!.latency_ms !== null && ` · ${Math.round(link!.latency_ms)} ms`}
-            </Text>
-          </Group>
-          <Stack gap={2}>
-            {link!.events.slice(0, 8).map((event) => (
-              <Text key={event.at} size="xs" ff="monospace" c="dimmed">
-                {localTime(event.at)} · {event.state}
-                {event.detail ? ` · ${event.detail}` : ""}
-              </Text>
-            ))}
-          </Stack>
-        </Card>
+          {/* ── When the link last changed (last on the page: pushes nothing) */}
+          {rich && (link?.events?.length ?? 0) > 0 && (
+            <Panel
+              title={`Link to ${link!.target}`}
+              actions={
+                <span className="faint">
+                  {link!.polls_ok} of {link!.polls} polls answered
+                  {link!.latency_ms !== null && ` · ${Math.round(link!.latency_ms)} ms`}
+                </span>
+              }
+            >
+              <Events
+                items={link!.events.slice(0, 8).map((event) => ({
+                  at: localTime(event.at),
+                  text: `${event.state}${event.detail ? ` · ${event.detail}` : ""}`,
+                  tone: event.state === "live" ? ("ok" as const) : event.state === "off" ? undefined : ("warn" as const),
+                }))}
+              />
+            </Panel>
+          )}
+        </div>
       )}
-      </>
-      )}
-    </Container>
+    </Screen>
   )
 }
 
-/** The colour a machine's tab carries. State only — never the identity colour. */
-function tabTone(s: Status): { color: string; text: string } {
+/** The Sources tab's value: not a machine. */
+const SOURCES_TAB = "__sources__"
+
+/** What a machine's tab says under its name, and in which tone. State only. */
+function tabTone(s: Status): { tone: Tone; text: string } {
   const state = s.link?.state
-  if (state === "off") return { color: "gray", text: "not connected" }
-  if (state === "offline") return { color: "red", text: "no contact" }
-  if (state === "stale") return { color: "orange", text: "late" }
-  if (s.compass_running === false) return { color: "red", text: "CoMPASS down" }
+  // Off is dim, deliberately: nobody asked this to watch anything, so nothing
+  // is wrong, and pink would send someone looking for a fault there isn't.
+  if (state === "off") return { tone: "idle", text: "not connected" }
+  if (state === "offline") return { tone: "alarm", text: "no contact" }
+  if (state === "stale") return { tone: "warn", text: "late" }
+  if (s.compass_running === false) return { tone: "alarm", text: "CoMPASS down" }
   if (s.run_active) {
     // The OPEN run, not the writing one: between flushes there is no
     // `live_run`, and reading the number from it left the tab saying "idle"
     // in the middle of a perfectly healthy run.
     const run = (s.current_run ?? s.live_run)?.run_number
     const quiet = s.writing === false
-    return { color: "teal", text: run ? `run ${run} · ${quiet ? "open" : "running"}` : "running" }
+    return { tone: "ok", text: run ? `run ${run} · ${quiet ? "open" : "running"}` : "running" }
   }
   const run = s.latest_run?.run_number
-  return { color: "gray", text: run ? `run ${run} · idle` : "idle" }
+  return { tone: "idle", text: run ? `run ${run} · idle` : "idle" }
 }
 
-function SourceTabs({
-  sources,
-  activeId,
-  tab,
-  onPick,
-  onSettings,
-}: {
-  sources: Status[]
-  activeId: string | null
-  tab: "monitor" | "sources"
-  onPick: (id: string) => void
-  onSettings: () => void
-}) {
-  return (
-    <Group gap="xs" mb="md" align="stretch" wrap="wrap">
-      {sources.map((s) => {
-        const tone = tabTone(s)
-        const active = tab === "monitor" && s.source_id === activeId
-        return (
-          <UnstyledButton
-            key={s.source_id}
-            onClick={() => onPick(s.source_id)}
-            style={{
-              minWidth: 190,
-              padding: "10px 16px",
-              borderRadius: "var(--mantine-radius-md)",
-              border: `1px solid var(--mantine-color-${active ? "indigo" : "gray"}-${active ? 4 : 3})`,
-              background: active
-                ? "var(--mantine-color-indigo-0)"
-                : "var(--mantine-color-white)",
-              // The selected machine is stated twice — filled and underlined —
-              // because on a wall display at a distance the fill alone reads as
-              // a highlight rather than a selection.
-              boxShadow: active ? "inset 0 -3px 0 var(--mantine-color-indigo-6)" : undefined,
-            }}
-          >
-            <Group gap="sm" wrap="nowrap">
-              <Box
-                style={{
-                  width: 10,
-                  height: 10,
-                  borderRadius: 10,
-                  flexShrink: 0,
-                  background: `var(--mantine-color-${tone.color}-6)`,
-                }}
-              />
-              <Box>
-                <Text size="md" fw={active ? 700 : 500} lh={1.2}>
-                  {s.link?.title || s.link?.host || s.source_id}
-                </Text>
-                <Text size="xs" c={tone.color === "gray" ? "dimmed" : `${tone.color}.7`} lh={1.4}>
-                  {tone.text}
-                </Text>
-              </Box>
-            </Group>
-          </UnstyledButton>
-        )
-      })}
-
-      <UnstyledButton
-        onClick={onSettings}
-        style={{
-          padding: "10px 16px",
-          borderRadius: "var(--mantine-radius-md)",
-          border: `1px dashed var(--mantine-color-${tab === "sources" ? "indigo-4" : "gray-4"})`,
-          background:
-            tab === "sources" ? "var(--mantine-color-indigo-0)" : "transparent",
-          boxShadow:
-            tab === "sources" ? "inset 0 -3px 0 var(--mantine-color-indigo-6)" : undefined,
-        }}
-      >
-        <Group gap={8} wrap="nowrap">
-          <Settings size={16} />
-          <Text size="md" fw={tab === "sources" ? 700 : 500}>
-            Sources
-          </Text>
-        </Group>
-      </UnstyledButton>
-    </Group>
-  )
-}
-
-function Metric({
-  label,
-  value,
-  hint,
-}: {
-  label: string
-  value: string
-  hint?: string
-}) {
-  const body = (
-    <Box>
-      <Text size="xs" c="dimmed" tt="uppercase" fw={600}>
-        {label}
-      </Text>
-      <Text size="xl" fw={600} ff="monospace">
-        {value}
-      </Text>
-    </Box>
-  )
-  return hint ? <Tooltip label={hint}>{body}</Tooltip> : body
-}
-
-function Temperature({
-  label,
-  value,
-  warn,
-}: {
-  label: string
-  value: number | null
-  warn: number
-}) {
+function Temperature({ label, value, warn }: { label: string; value: number | null; warn: number }) {
   if (value === null || value === undefined) return null
   const hot = value >= warn
   return (
-    <Tooltip label={`${label} temperature${hot ? ` — above ${warn} °C` : ""}`}>
-      <Text size="sm" ff="monospace" c={hot ? "red.7" : "dimmed"} fw={hot ? 700 : 400}>
-        {value.toFixed(1)} °C
-      </Text>
-    </Tooltip>
+    <span className={`tabular ${hot ? "tone-text-alarm" : "faint"}`} title={`${label} temperature${hot ? ` — above ${warn} °C` : ""}`}>
+      {value.toFixed(1)} °C
+    </span>
   )
 }

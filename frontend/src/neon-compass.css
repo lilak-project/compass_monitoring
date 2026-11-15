@@ -1,0 +1,14 @@
+/* COMPASS on the DAQ look (neon_ui): only COMPASS's own layout, on NEON's tokens. */
+.tabular { font-variant-numeric: tabular-nums; }
+.cp-stack { display: flex; flex-direction: column; gap: var(--neon-gap); }
+.cp-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px 36px; }
+.cp-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.cp-files { font-family: var(--mantine-font-family-monospace); font-size: var(--neon-fs-small); color: var(--neon-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-height: 1.4em; }
+.cp-runs { max-height: 520px; overflow: auto; }
+.cp-boards { display: flex; flex-wrap: wrap; gap: 8px; }
+.cp-board { display: flex; flex-direction: column; gap: 2px; padding: 8px 12px; background: var(--neon-raise); border-left: 3px solid var(--neon-ok); }
+.cp-board.off { border-left-color: var(--neon-alarm); }
+.cp-board-head { display: flex; align-items: baseline; gap: 10px; }
+/* Everything about the DAQ came over a LAN hop that can be down: when it is, the
+   numbers are dimmed as one rather than hidden. */
+.cp-dim { transition: opacity 300ms; }

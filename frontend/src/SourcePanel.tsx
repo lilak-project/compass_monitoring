@@ -15,6 +15,7 @@ import {
   UnstyledButton,
 } from "@mantine/core"
 import { AlertTriangle, CheckCircle2, Play, Plus, Search, Unplug, X } from "lucide-react"
+import { Command } from "@neon"
 
 /** The settings this service keeps about the machine it watches. Nothing here
     reaches the DAQ — it is this service's own configuration. */
@@ -293,8 +294,8 @@ export default function SourcePanel({
                     flex: 1,
                     padding: "8px 12px",
                     borderRadius: "var(--mantine-radius-sm)",
-                    border: `1px solid var(--mantine-color-${chosen ? "indigo" : "gray"}-3)`,
-                    background: chosen ? "var(--mantine-color-indigo-0)" : undefined,
+                    border: `1px solid ${chosen ? "var(--neon-accent)" : "var(--neon-line)"}`,
+                    background: chosen ? "color-mix(in srgb, var(--neon-accent) 12%, transparent)" : undefined,
                   }}
                   onClick={() => {
                     setEditing(row.id)
@@ -315,7 +316,7 @@ export default function SourcePanel({
                       {row.daq_dirs.length} dir
                     </Text>
                     {row.id === activeId && (
-                      <Badge size="xs" variant="outline" color="indigo">
+                      <Badge size="xs" variant="outline">
                         showing
                       </Badge>
                     )}
@@ -329,29 +330,22 @@ export default function SourcePanel({
                 >
                   view
                 </Button>
-                <Button
-                  size="compact-xs"
-                  variant="subtle"
-                  color="red"
+                {/* Two presses, in place: the browser's own yes/no box is
+                    suppressed inside the portal frame, so it would never ask. */}
+                <Command
+                  small
+                  danger
                   disabled={list.length < 2}
-                  onClick={() => {
-                    if (
-                      window.confirm(
-                        `Stop watching "${row.label || row.host}" and delete its run ` +
-                          `history? The machine itself is not touched.`,
-                      )
-                    ) {
-                      void remove(row.id)
-                    }
-                  }}
+                  confirm="delete its history?"
+                  onRun={() => void remove(row.id)}
                 >
                   remove
-                </Button>
+                </Command>
               </Group>
             )
           })}
           {editing === "new" && (
-            <Text size="sm" c="indigo.7" fw={600} pl={12}>
+            <Text size="sm" className="tone-text-ok" fw={600} pl={12}>
               New machine — fill in the form below and press Save.
             </Text>
           )}
@@ -359,6 +353,7 @@ export default function SourcePanel({
       </Card>
 
       {!form.enabled && (
+        // neon:allow — appears because Connect was switched off here, not on its own
         <Alert color="gray" icon={<Unplug size={18} />}
                title="Not connected — nothing is being polled">
           <Text size="sm">
@@ -463,6 +458,7 @@ export default function SourcePanel({
         </Group>
 
         {saveError && (
+          // neon:allow — the answer to pressing Save
           <Alert color="red" icon={<AlertTriangle size={18} />} mt="sm">
             {saveError}
           </Alert>
@@ -471,6 +467,7 @@ export default function SourcePanel({
 
       {/* ── What the test said ─────────────────────────────────────────────── */}
       {result && !result.ok && (
+        // neon:allow — the answer to pressing Test
         <Alert
           color="red"
           icon={<AlertTriangle size={18} />}
@@ -487,6 +484,7 @@ export default function SourcePanel({
         </Alert>
       )}
       {result?.ok && (
+        // neon:allow — the answer to pressing Test
         <Alert
           color={result.stage === "no_dirs" ? "yellow" : "teal"}
           icon={<CheckCircle2 size={18} />}
@@ -583,7 +581,7 @@ export default function SourcePanel({
                   />
                   {c.readable ? (
                     <Group gap={6} wrap="nowrap">
-                      <Badge size="xs" variant="light" color={c.run_count ? "indigo" : "gray"}>
+                      <Badge size="xs" variant="light" color={c.run_count ? "teal" : "gray"}>
                         {c.run_count ?? 0} runs
                       </Badge>
                       {c.latest_run !== null && c.latest_run !== undefined && (

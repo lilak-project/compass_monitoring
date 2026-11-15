@@ -21,6 +21,14 @@ next tick, with no restart.
                   └────────── ssh ───────────────┘
 ```
 
+Two modes. **Monitor** watches: the run, the boards, the processes, the run
+history and the link. **Control** adds the Sources tab (add, edit, remove,
+connect, switch the watched machine). Under the portal, control is for a portal
+manager or an admin of this service; everyone else gets monitoring, and the
+server refuses their writes (`backend/app/access.py`, checked by
+`backend/tools/check_access.py`); elog's endpoints stay open. Run alone,
+everything is allowed. The screens are drawn with the NEON kit (`../neon_ui`).
+
 Read-only. There is no path from a browser into the acquisition — the only
 thing a browser can change is *which machine this service watches*, which is
 this service's own configuration and not the DAQ's.
