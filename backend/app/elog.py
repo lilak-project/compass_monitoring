@@ -58,29 +58,19 @@ import logging
 import os
 import socket
 import threading
-import urllib.error
-import urllib.request
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from . import portal_peer
+from lilak_daq.elog import CREDENTIALS, HANDSHAKE, LOG_TYPE_END, LOG_TYPE_START, ElogLink
+
 from .watcher import watchers
 
 log = logging.getLogger("compass.elog")
 
 router = APIRouter(tags=["elog"])
-
-#: elog's own log_type map (routes/logs.py). Only the two boundaries are pushed
-#: from here; Init and Monitoring are the operator's to write.
-LOG_TYPE_START = 12
-LOG_TYPE_END = 13
-
-#: Long enough for a busy elog, short enough that a stuck one cannot pile up
-#: threads across a shift.
-PUSH_TIMEOUT = 5.0
 
 #: A boundary noticed more than this long after it happened was not observed --
 #: it was found later, and the logbook is told so.
@@ -172,22 +162,13 @@ async def _handle(request: Request, source_id: str | None):
 
     event = envelope.get("event")
 
-    if event == "elog_handshake":
+    if event == HANDSHAKE:
         log.info("elog handshake for source '%s' from %s",
                  watch.source_id, envelope.get("elog_url") or "?")
         return handshake_payload(watch)
 
-    if event == "elog_credentials":
-        url = str(envelope.get("elog_url") or "").strip()
-        token = str(envelope.get("elog_token") or "").strip()
-        if not url or not token:
-            return JSONResponse(
-                status_code=400,
-                content={"detail": "elog_url and elog_token are both required"})
-        save_credentials(watch, url, token)
-        log.info("elog credentials stored for source '%s'; runs will be pushed to %s",
-                 watch.source_id, url)
-        return {"ok": True}
+    if event == CREDENTIALS:
+        return _link(watch).take_credentials(envelope)
 
     if event is None and ("mode" in envelope or "format_id" in envelope):
         return status_reply(envelope, watch)
@@ -384,30 +365,18 @@ def _credentials_file(watch):
     return source.data_dir(watch.source_id) / CREDENTIALS_NAME
 
 
+def _link(watch) -> ElogLink:
+    """This source's link to elog (address, token, push) -- shared, lilak_daq.elog."""
+    return ElogLink(_credentials_file(watch), log)
+
+
 def load_credentials(watch) -> dict[str, str]:
     """elog's address and our token, or {} before registration."""
-    try:
-        data = json.loads(_credentials_file(watch).read_text())
-    except (OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
-def save_credentials(watch, elog_url: str, elog_token: str) -> None:
-    path = _credentials_file(watch)
-    with _push_lock:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"elog_url": elog_url,
-                                    "elog_token": elog_token}, indent=2) + "\n")
-        try:
-            path.chmod(0o600)
-        except OSError:                       # pragma: no cover - exotic filesystem
-            log.warning("could not restrict permissions on %s", path)
+    return _link(watch).load()
 
 
 def registered(watch) -> bool:
-    creds = load_credentials(watch)
-    return bool(creds.get("elog_url") and creds.get("elog_token"))
+    return _link(watch).registered()
 
 
 # ── Not pushing the same boundary twice ─────────────────────────────────────
@@ -452,46 +421,9 @@ def _mark_pushed(watch, kind: str, run_key: str) -> None:
 
 # ── Pushing a run boundary ──────────────────────────────────────────────────
 
-def _post(watch, log_type: int, run_number: Any, title: str, body: str) -> None:
-    """One log into elog. Runs on its own thread; never raises to the caller."""
-    creds = load_credentials(watch)
-    url, token = creds.get("elog_url"), creds.get("elog_token")
-    if not url or not token:
-        log.debug("source '%s' has no elog credentials; run %s not pushed",
-                  watch.source_id, run_number)
-        return
-    try:
-        # Resolved per call: elog is portal-managed too, and its port is
-        # assigned at start time. Ordinary http:// URLs pass through untouched.
-        target = portal_peer.resolve(url.rstrip("/")) + "/api/logs"
-    except portal_peer.PortalPeerError as err:
-        log.warning("cannot reach elog for run %s: %s", run_number, err)
-        return
-
-    request = urllib.request.Request(
-        target,
-        data=json.dumps({"title": title, "body": body, "log_type": log_type,
-                         "run_number": run_number, "is_auto": True}).encode("utf-8"),
-        headers={"Content-Type": "application/json",
-                 "Authorization": f"Bearer {token}"},
-        method="POST")
-    try:
-        with urllib.request.urlopen(request, timeout=PUSH_TIMEOUT) as answer:
-            if answer.status not in (200, 201):
-                log.warning("elog answered %s for run %s", answer.status, run_number)
-            else:
-                log.info("run %s %s pushed to elog for source '%s'", run_number,
-                         "start" if log_type == LOG_TYPE_START else "end",
-                         watch.source_id)
-    except (urllib.error.URLError, OSError, ValueError) as err:
-        # The logbook being unreachable must never be the watch's problem.
-        log.warning("could not push run %s to elog: %s", run_number, err)
-
-
 def _push(watch, log_type: int, run_number: Any, title: str, body: str) -> None:
-    threading.Thread(target=_post, args=(watch, log_type, run_number, title, body),
-                     name=f"elog-push-{watch.source_id}-{run_number}",
-                     daemon=True).start()
+    """One log into elog on its own thread; a failure is logged and dropped."""
+    _link(watch).push(log_type, run_number, title, body)
 
 
 # ── What the watch calls ────────────────────────────────────────────────────
