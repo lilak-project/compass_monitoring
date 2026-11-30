@@ -58,8 +58,11 @@ fi
 pidfile="$here/.compass_monitoring${suffix}.pid"
 logfile="$here/compass_monitoring${suffix}.server.log"
 
-if [[ -f "$pidfile" ]] && kill -0 "$(cat "$pidfile")" 2>/dev/null; then
-  echo "Already running as PID $(cat "$pidfile"). Stop it with ./stop_server.sh first." >&2
+# A pid file that is not a plain number in range is ignored, never passed to kill.
+old_pid="$(cat "$pidfile" 2>/dev/null || true)"
+case "$old_pid" in ''|*[!0-9]*) old_pid="" ;; esac
+if [ -n "$old_pid" ] && [ "$old_pid" -gt 1 ] && [ "$old_pid" -lt 2147483648 ] && kill -0 "$old_pid" 2>/dev/null; then
+  echo "Already running as PID $old_pid. Stop it with ./stop_server.sh first." >&2
   exit 1
 fi
 
