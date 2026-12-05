@@ -15,7 +15,7 @@ import {
   UnstyledButton,
 } from "@mantine/core"
 import { AlertTriangle, CheckCircle2, Play, Plus, Search, Unplug, X } from "lucide-react"
-import { Command } from "@neon"
+import { Command, FileDialog } from "@neon"
 
 /** The settings this service keeps about the machine it watches. Nothing here
     reaches the DAQ — it is this service's own configuration. */
@@ -111,6 +111,7 @@ export default function SourcePanel({
   const [saveError, setSaveError] = useState<string | null>(null)
   const [saved, setSaved] = useState(false)
   const [manualDir, setManualDir] = useState("")
+  const [picker, setPicker] = useState<"key" | "dir" | "settings" | null>(null)
 
   const reload = useCallback(async (pick?: string | null) => {
     const answer = await fetch("api/sources")
@@ -254,6 +255,15 @@ export default function SourcePanel({
 
   const chosen = new Set(form.daq_dirs)
   const candidates = result?.candidates ?? []
+  // The DAQ host is browsed through a SAVED machine's ssh connection (its host, user, key).
+  const remoteApi = editing !== "new" && form.id ? `./api/sources/${encodeURIComponent(form.id)}/files` : null
+  const browse = (what: "key" | "dir" | "settings", disabled = false) => (
+    <button type="button" className="neon-command small" disabled={disabled}
+      title={disabled ? "Save this machine first: the DAQ host is browsed over its ssh connection" : undefined}
+      onClick={() => setPicker(what)}>
+      Browse
+    </button>
+  )
 
   const toggleDir = (path: string, on: boolean) =>
     set("daq_dirs", on ? [...form.daq_dirs, path] : form.daq_dirs.filter((d) => d !== path))
@@ -405,6 +415,8 @@ export default function SourcePanel({
             placeholder="/home/cens-alpha-00/.ssh/id_ed25519"
             value={form.identity_file}
             onChange={(e) => set("identity_file", e.currentTarget.value)}
+            rightSection={browse("key")}
+            rightSectionWidth={84}
           />
           <TextInput
             label="Label"
@@ -629,6 +641,7 @@ export default function SourcePanel({
           >
             Add
           </Button>
+          {browse("dir", !remoteApi)}
         </Group>
 
         <TextInput
@@ -638,6 +651,8 @@ export default function SourcePanel({
           placeholder="/home/user/.compass/settings.xml"
           value={form.global_settings}
           onChange={(e) => set("global_settings", e.currentTarget.value)}
+          rightSection={browse("settings", !remoteApi)}
+          rightSectionWidth={84}
         />
         {(result?.global_settings_guesses?.length ?? 0) > 0 && (
           <Group gap={6} mt={6}>
@@ -696,6 +711,23 @@ export default function SourcePanel({
           />
         </Group>
       </Card>
+      {picker === "key" ? (
+        <FileDialog mode="file" title="Identity file" start={form.identity_file ? form.identity_file.replace(/\/[^/]*$/, "") : undefined}
+          onClose={() => setPicker(null)} onConfirm={([p]) => { set("identity_file", p); setPicker(null) }} />
+      ) : picker && remoteApi ? (
+        <FileDialog
+          api={remoteApi}
+          mode={picker === "dir" ? "folder" : "file"}
+          title={picker === "dir" ? `DAQ directory on ${form.host}` : `settings.xml on ${form.host}`}
+          start={picker === "settings" && form.global_settings ? form.global_settings.replace(/\/[^/]*$/, "") : undefined}
+          onClose={() => setPicker(null)}
+          onConfirm={([p]) => {
+            if (picker === "dir") toggleDir(p.replace(/\/+$/, ""), true)
+            else set("global_settings", p)
+            setPicker(null)
+          }}
+        />
+      ) : null}
     </Stack>
   )
 }

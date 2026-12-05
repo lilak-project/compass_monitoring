@@ -77,4 +77,9 @@ def needs_control(request: Request) -> bool:
     # elog asks per machine too (/api/elog/<source>): every elog path is open.
     if path in OPEN_PATHS or path.startswith("/api/elog/"):
         return False
+    # The file pickers list this machine's ~/.ssh and the DAQ host through this
+    # service's account: reading them, too, is for those who may control.
+    if path == "/api/files" or path.startswith("/api/files/") or (
+            path.startswith("/api/sources/") and "/files" in path[len("/api/sources/"):]):
+        return True
     return request.method not in SAFE_METHODS and path.startswith("/api/")

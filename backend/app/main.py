@@ -122,6 +122,10 @@ app.add_middleware(
 
 # The LILAK elog handshake and data requests; see app/elog.py.
 app.include_router(elog.router)
+# The file pickers: ~/.ssh for the key, and each DAQ host over ssh (app/files_picker.py).
+from . import files_picker  # noqa: E402
+app.include_router(files_picker.keys)
+app.include_router(files_picker.remote_files)
 
 
 def _watcher(source_id: str | None):
