@@ -1,0 +1,81 @@
+{
+ "_note": "Allowed values of CoMPASS TEXT parameters, recovered from the CoMPASS 2.6.4 jar constants + values seen in settings.xml. Used as suggestions; the file itself has no list for TEXT types. Sets not found in the jar were added from the CoMPASS parameter documentation (BLINE_NSMEAN, PEAK_NSMEAN, BINS, WAVE_DOWNSAMPLING, FPIOTYPE, CLK_SRC, BOARDVETO_POLARITY); the editor still lets a manager type any value, and CoMPASS has the last word at load time.",
+ "enums": {
+  "SRV_PARAM_CH_POLARITY": [
+   "POLARITY_NEGATIVE",
+   "POLARITY_POSITIVE"
+  ],
+  "SRV_PARAM_START_MODE": [
+   "START_MODE_SW",
+   "START_MODE_S_IN"
+  ],
+  "SRV_PARAM_CH_VETO_SRC": [
+   "VETO_SRC_COMMON",
+   "VETO_SRC_DISABLED"
+  ],
+  "SRV_PARAM_COINC_MODE_DIG2": [
+   "COINC_MODE_AND_ONETOALL",
+   "COINC_MODE_DISABLED"
+  ],
+  "SRV_PARAM_VETO_SRC": [
+   "BOARDVETO_SOURCE_DISABLED",
+   "BOARDVETO_SOURCE_GPIO"
+  ],
+  "SRV_PARAM_GPO_SELECTION": [
+   "OUT_PROPAGATION_DISABLED",
+   "OUT_PROPAGATION_ITLA",
+   "OUT_PROPAGATION_RUN"
+  ],
+  "SRV_PARAM_SYNCOUT_MODE": [
+   "SYNCOUT_MODE_DISABLED",
+   "SYNCOUT_MODE_RUN"
+  ],
+  "SRV_PARAM_TRG_OUT_SELECTION": [
+   "OUT_PROPAGATION_DISABLED",
+   "OUT_PROPAGATION_RUN"
+  ],
+  "SRV_PARAM_CH_BLINE_NSMEAN": [
+   "BLINE_NSMEAN_1024",
+   "BLINE_NSMEAN_16",
+   "BLINE_NSMEAN_16384",
+   "BLINE_NSMEAN_256",
+   "BLINE_NSMEAN_4096",
+   "BLINE_NSMEAN_64",
+   "BLINE_NSMEAN_FIXED"
+  ],
+  "SRV_PARAM_CH_PEAK_NSMEAN": [
+   "PEAK_NSMEAN_1",
+   "PEAK_NSMEAN_16",
+   "PEAK_NSMEAN_4",
+   "PEAK_NSMEAN_64"
+  ],
+  "SRV_PARAM_CH_SPECTRUM_NBINS": [
+   "BINS_1024",
+   "BINS_16384",
+   "BINS_2048",
+   "BINS_256",
+   "BINS_32768",
+   "BINS_4096",
+   "BINS_512",
+   "BINS_8192"
+  ],
+  "SRV_PARAM_WAVEFORM_DOWNSAMPLING": [
+   "WAVE_DOWNSAMPLING_X1",
+   "WAVE_DOWNSAMPLING_X2",
+   "WAVE_DOWNSAMPLING_X4",
+   "WAVE_DOWNSAMPLING_X8"
+  ],
+  "SRV_PARAM_IOLEVEL": [
+   "FPIOTYPE_NIM",
+   "FPIOTYPE_TTL"
+  ],
+  "SRV_PARAM_CLOCK_SOURCE": [
+   "CLK_SRC_EXTERNAL",
+   "CLK_SRC_INTERNAL"
+  ],
+  "SRV_PARAM_VETO_POLARITY": [
+   "BOARDVETO_POLARITY_HIGH",
+   "BOARDVETO_POLARITY_LOW"
+  ]
+ }
+}

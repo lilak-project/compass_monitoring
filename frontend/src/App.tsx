@@ -20,6 +20,7 @@ import {
 } from "@neon"
 
 import SourcePanel from "./SourcePanel.tsx"
+import { ControlPanel, type ControlLink } from "./ControlPanel.tsx"
 
 /* The shapes the backend sends. Kept to what this page actually draws: a field
    it does not render is a field that cannot go stale on it. */
@@ -141,6 +142,8 @@ type Status = {
   latest_run: Run | null
   writing?: boolean | null
   runs_known: number
+  /** CoMPASS's remote-control port, as last tested. */
+  control?: ControlLink
 }
 
 /** How much of the panel to draw. The house `Minimum / Rich` toggle: a shifter
@@ -253,6 +256,8 @@ export default function App() {
 
   const [sources, setSources] = useState<Status[]>([])
   const [activeId, setActiveId] = useState<string | null>(null)
+  /** The machine the SERVICE treats as current: the only one control reaches. */
+  const [serviceActive, setServiceActive] = useState<string | null>(null)
   const [runs, setRuns] = useState<Run[]>([])
   const [connected, setConnected] = useState(false)
   const [depth, setDepth] = useState<Depth>(
@@ -301,6 +306,7 @@ export default function App() {
       socket.onmessage = (event) => {
         const payload = JSON.parse(event.data) as { active: string; sources: Status[] }
         setSources(payload.sources ?? [])
+        setServiceActive(payload.active ?? null)
         setActiveId((current) => {
           const known = (payload.sources ?? []).some((s) => s.source_id === current)
           return known ? current : (payload.active ?? payload.sources?.[0]?.source_id ?? null)
@@ -474,6 +480,15 @@ export default function App() {
           <NoticeLine tone={linkLine.tone} more={linkLine.more}>
             {linkLine.text}
           </NoticeLine>
+
+          {control && status && status.source_id === serviceActive ? (
+            <ControlPanel
+              sourceId={status.source_id}
+              control={status.control ?? null}
+              seen={!!status.link?.fresh}
+              openRun={(status.current_run ?? status.live_run)?.run_number ?? null}
+            />
+          ) : null}
 
           <div className="cp-stack cp-dim" style={{ opacity: dim }}>
             {/* ── The run: the same box whether one is going or not ──────── */}

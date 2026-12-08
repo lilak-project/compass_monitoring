@@ -65,8 +65,12 @@ def _service_admin(email: str | None) -> bool:
 def who(request: Request) -> dict:
     """The caller's name and whether they may control. Blocking (it may ask the
     portal and read its database): call it off the event loop."""
-    if not UNDER_PORTAL or _identity is None:
+    if not UNDER_PORTAL:
         return {"name": None, "control": True, "standalone": True}
+    if _identity is None:
+        # Under the portal but unable to check who is asking: this commands a real
+        # DAQ now (merged control), so nobody controls rather than everybody.
+        return {"name": None, "control": False, "standalone": False}
     me = _identity(request, request.headers.get("authorization"))
     control = bool(me.get("authenticated")) and (is_manager(me) or _service_admin(me.get("email")))
     return {"name": me.get("name"), "control": control, "standalone": False}
@@ -79,6 +83,10 @@ def needs_control(request: Request) -> bool:
         return False
     # The file pickers list this machine's ~/.ssh and the DAQ host through this
     # service's account: reading them, too, is for those who may control.
+    # Remote control (merged from compass_remote): every call, reads included -- the
+    # configuration listing and the editor read files on the DAQ host.
+    if path.startswith("/api/control/"):
+        return True
     if path == "/api/files" or path.startswith("/api/files/") or (
             path.startswith("/api/sources/") and "/files" in path[len("/api/sources/"):]):
         return True

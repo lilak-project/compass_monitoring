@@ -69,3 +69,20 @@ DEFAULT_RUN_LIMIT = 200
 STATIC_DIR = Path(
     os.environ.get("COMPASS_STATIC_DIR", BACKEND_ROOT.parent / "frontend" / "dist")
 ).resolve()
+
+# ── Control (merged from compass_remote, 2026-12-07) ────────────────────────
+#: CoMPASS's remote-control HTTP server: a command waits this long for its answer,
+#: the connection test (GET /compass) this long.
+COMMAND_TIMEOUT = float(os.environ.get("COMPASS_COMMAND_TIMEOUT", "6.0"))
+PROBE_TIMEOUT = float(os.environ.get("COMPASS_PROBE_TIMEOUT", "3.0"))
+#: How often the watch tests the remote-control port, when a source has one.
+PROBE_INTERVAL = float(os.environ.get("COMPASS_PROBE_INTERVAL", "30.0"))
+#: Seconds between two commands to one machine (CoMPASS starts and stops asynchronously).
+COMMAND_COOLDOWN = float(os.environ.get("COMPASS_COOLDOWN", "2.0"))
+#: The longest timed run the panel will set (seconds, as on the wire).
+MAX_TIMED_RUN_S = int(os.environ.get("COMPASS_MAX_TIMED_RUN_S", "604800"))
+#: Recent commands kept in memory per machine for the Audit tab (the file keeps all).
+AUDIT_RING = int(os.environ.get("COMPASS_AUDIT_RING", "300"))
+#: A remote-control host on loopback is refused unless this is 1 (test doubles only:
+#: on loopback it could only reach another service on this machine).
+ALLOW_LOOPBACK_CONTROL = os.environ.get("COMPASS_ALLOW_LOOPBACK", "") == "1"

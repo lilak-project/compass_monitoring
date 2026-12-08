@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""Start the COMPASS DAQ monitoring service.
+"""Start the COMPASS DAQ Control service.
 
-    python run.py                     # listen on the LAN, port 8018
+    python run.py                     # this machine only, port 8018
     python run.py --port 8019
-    python run.py --host 127.0.0.1    # this machine only
+    python run.py --host 0.0.0.0      # the LAN too -- see below
     python run.py --reload            # development
 
-It reads whichever machine is configured in the Source tab, over ssh, and
-nothing else. It has no path into the acquisition and cannot start, stop or
-configure a run.
+It watches whichever machine the Sources tab names, over ssh, and -- when that
+source has a remote-control port and is armed -- sends CoMPASS START / STOP /
+run parameters and writes configuration files. Behind the portal the portal
+decides who may control; run on its own, whoever reaches the port may, so it
+listens on this machine only unless told otherwise.
 """
 
 from __future__ import annotations
@@ -48,9 +50,9 @@ def probe(src) -> str | None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="COMPASS DAQ monitoring")
-    parser.add_argument("--host", default="0.0.0.0",
-                        help="0.0.0.0 lets other PCs on the LAN connect")
+    parser = argparse.ArgumentParser(description="COMPASS DAQ Control")
+    parser.add_argument("--host", default="127.0.0.1",
+                        help="127.0.0.1: this machine only (default); 0.0.0.0 lets anyone on the LAN command the DAQ")
     parser.add_argument("--port", type=int, default=8018)
     parser.add_argument("--reload", action="store_true", help="restart on code changes")
     args = parser.parse_args()

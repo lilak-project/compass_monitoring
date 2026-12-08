@@ -32,6 +32,11 @@ export type SourceConfig = {
   run_limit: number
   label: string
   enabled: boolean
+  /** CoMPASS's remote-control port (0 = watched only) and its host when it is not `host`. */
+  control_host: string
+  control_port: number
+  /** Armed on the Control panel only; a save never arms. */
+  control_enabled?: boolean
 }
 
 type Candidate = {
@@ -90,6 +95,8 @@ const BLANK: SourceConfig = {
   run_limit: 200,
   label: "",
   enabled: true,
+  control_host: "",
+  control_port: 0,
 }
 
 export default function SourcePanel({
@@ -671,6 +678,34 @@ export default function SourcePanel({
             ))}
           </Group>
         )}
+      </Card>
+
+      {/* ── Remote control ───────────────────────────────────────────────── */}
+      <Card withBorder radius="md" padding="lg">
+        <Title order={4} mb={4}>
+          Remote control
+        </Title>
+        <Text size="sm" c="dimmed" mb="md">
+          CoMPASS's own remote-control HTTP port (Settings → Remote control in CoMPASS). 0 = this
+          machine is only watched. Changing it disarms control; arm it on the Control panel.
+        </Text>
+        <Group grow align="flex-start">
+          <TextInput
+            label="Control host"
+            description="Blank = the ssh host"
+            placeholder={form.host || "192.168.1.37"}
+            value={form.control_host ?? ""}
+            onChange={(e) => set("control_host", e.currentTarget.value)}
+          />
+          <NumberInput
+            label="Control port"
+            description="0 = watched only"
+            value={form.control_port ?? 0}
+            min={0}
+            max={65535}
+            onChange={(v) => set("control_port", Number(v) || 0)}
+          />
+        </Group>
       </Card>
 
       {/* ── Timing ─────────────────────────────────────────────────────────── */}

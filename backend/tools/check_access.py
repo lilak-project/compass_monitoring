@@ -36,7 +36,10 @@ def check(label, headers):
     e = c.post("/api/elog", headers=headers, json={"event": "elog_handshake"})
     assert e.status_code != 403, "elog must stay open"
     r = c.get("/api/health", headers=headers)
-    print(f"{label:12} control={me['control']!s:5} write={w.status_code} read={r.status_code}")
+    # Remote control: even its reads (the DAQ host's configuration files) are control only.
+    cfg = c.get("/api/control/configs", headers=headers)
+    assert (cfg.status_code == 403) == (not me["control"]), (label, cfg.status_code)
+    print(f"{label:12} control={me['control']!s:5} write={w.status_code} read={r.status_code} control-read={cfg.status_code}")
     # Past the gate is what is being checked; what the endpoint then says is its own business.
     return me["control"], 403 if w.status_code == 403 else 200
 assert check("anonymous", {}) == (False, 403)

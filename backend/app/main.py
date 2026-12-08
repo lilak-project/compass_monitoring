@@ -565,6 +565,184 @@ async def discover_source(body: dict = Body(default={})) -> dict:
     return found
 
 
+# ── Remote control (merged from compass_remote, 2026-12-07) ───────────────────
+# The active source only. Every route is control-only (access.needs_control:
+# /api/control/*), and every command goes through app/control.py's gate.
+
+from . import audit, compass_http, control  # noqa: E402
+
+
+async def _actor(request: Request) -> tuple[str, str, str]:
+    """(who, via, from-address) for the audit line."""
+    me = await run_in_threadpool(access.who, request)
+    who = me.get("name") or ("local" if me.get("standalone") else "unknown")
+    via = "standalone" if me.get("standalone") else "portal"
+    forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+    return who, via, forwarded or (request.client.host if request.client else "")
+
+
+@app.post("/api/control/probe", tags=["control"], summary="Test the remote-control port now (safe)")
+async def control_probe() -> dict:
+    src = control.active()
+    return await run_in_threadpool(watchers.get(src.id).probe_now, src)
+
+
+@app.post("/api/control/arm", tags=["control"], summary="Arm or disarm remote control of the active source")
+async def control_arm(request: Request, body: dict = Body(...)) -> dict:
+    who, via, addr = await _actor(request)
+    return await run_in_threadpool(control.arm, who, via, addr, bool(body.get("armed")))
+
+
+@app.post("/api/control/start", tags=["control"], summary="START, after setting parameters if given")
+async def control_start(request: Request, body: dict = Body(default={})) -> dict:
+    """body: {"params": {"runId", "autoIncrementRunId", "timedRunEnabled", "timedRunDuration" (s), "loadConfigFile"}}"""
+    params = body.get("params") or {}
+    if not isinstance(params, dict):
+        raise HTTPException(422, "params must be an object")
+    who, via, addr = await _actor(request)
+    return await run_in_threadpool(control.start, who, via, addr, params)
+
+
+@app.post("/api/control/stop", tags=["control"], summary="STOP the run named (expect_run), or force")
+async def control_stop(request: Request, body: dict = Body(default={})) -> dict:
+    expect = body.get("expect_run")
+    if expect is not None:
+        try:
+            expect = int(expect)
+        except (TypeError, ValueError):
+            raise HTTPException(422, "expect_run must be a run number") from None
+    who, via, addr = await _actor(request)
+    return await run_in_threadpool(control.stop, who, via, addr, expect, bool(body.get("force")))
+
+
+@app.post("/api/control/parameters", tags=["control"], summary="Set run parameters while idle")
+async def control_parameters(request: Request, body: dict = Body(...)) -> dict:
+    params = body.get("params") or {}
+    if not isinstance(params, dict):
+        raise HTTPException(422, "params must be an object")
+    who, via, addr = await _actor(request)
+    return await run_in_threadpool(control.set_parameters, who, via, addr, params)
+
+
+@app.post("/api/control/load", tags=["control"], summary="loadConfigFile: CoMPASS loads a configuration file (idle)")
+async def control_load(request: Request, body: dict = Body(...)) -> dict:
+    who, via, addr = await _actor(request)
+    return await run_in_threadpool(control.load_config, who, via, addr, str(body.get("name") or ""))
+
+
+@app.get("/api/control/configs", tags=["control"], summary="Configuration files CoMPASS could load (over ssh)")
+async def control_configs() -> dict:
+    src = control.active()
+    try:
+        return await run_in_threadpool(remote.list_configs, src, FETCH_TIMEOUT)
+    except remote.RemoteError as err:
+        raise HTTPException(502, err.as_dict()) from None
+
+
+def _settings_paths(src: source.Source) -> list[str]:
+    """The live settings.xml files: the project file beside each DAQ directory, and the global one."""
+    import posixpath
+    out = [posixpath.join(posixpath.dirname(d.rstrip("/")), ".compass", "settings.xml") for d in src.daq_dirs]
+    if src.global_settings and src.global_settings not in out:
+        out.append(src.global_settings)
+    return out
+
+
+def _projects(src: source.Source) -> list[str]:
+    import posixpath
+    out = [posixpath.dirname(d.rstrip("/")) for d in src.daq_dirs]
+    if src.global_settings:
+        out.append(posixpath.dirname(posixpath.dirname(src.global_settings)))
+    return out
+
+
+def _editable_path(src: source.Source, path: str) -> bool:
+    """What the editor may open: a live settings.xml, an .xml in a project folder or its
+    config/, or in ~/Compass/config. Nothing else on the DAQ host is readable here."""
+    import posixpath
+    if not path.startswith("/") or ".." in path.split("/") or not path.lower().endswith(".xml"):
+        return False
+    if path in _settings_paths(src):
+        return True
+    parent = posixpath.dirname(path)
+    if any(parent in (p, posixpath.join(p, "config")) for p in _projects(src)):
+        return True
+    parts = parent.split("/")
+    return len(parts) >= 4 and parts[-2:] == ["Compass", "config"]
+
+
+def _enums() -> dict:
+    import json as _json
+    from pathlib import Path as _Path
+    try:
+        return _json.loads((_Path(__file__).parent / "compass_enums.json").read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+@app.get("/api/control/config/model", tags=["control"], summary="A settings.xml as an editable model")
+async def control_config_model(path: str = Query(...)) -> dict:
+    src = control.active()
+    if not _editable_path(src, path):
+        raise HTTPException(422, "not a settings/configuration file of this source")
+    try:
+        model = await run_in_threadpool(remote.read_config, src, path, FETCH_TIMEOUT)
+    except remote.RemoteError as err:
+        raise HTTPException(502, err.as_dict()) from None
+    if not model.get("ok"):
+        raise HTTPException(502, model.get("error") or "could not read the file")
+    return {**model, "enums": _enums(), "sources": _settings_paths(src)}
+
+
+@app.post("/api/control/config/write", tags=["control"], summary="Write a NEW configuration file (never the live settings.xml)")
+async def control_config_write(request: Request, body: dict = Body(...)) -> dict:
+    """body: {"source": "<settings.xml>", "name": "lowThr.xml", "dest": "project"|"home",
+              "changes": {...}, "expected_sha256": "...", "overwrite": false, "dry_run": false}"""
+    import posixpath
+    src = control.active()
+    source_path = str(body.get("source") or "")
+    if not _editable_path(src, source_path):
+        raise HTTPException(422, "source is not a settings/configuration file of this source")
+    name = str(body.get("name") or "").strip()
+    try:
+        compass_http.normalise("loadConfigFile", name)
+    except compass_http.ParameterError as err:
+        raise HTTPException(422, str(err)) from None
+    changes = body.get("changes") or {}
+    if not isinstance(changes, dict):
+        raise HTTPException(422, "changes must be an object")
+    parent = posixpath.dirname(source_path)
+    project = posixpath.dirname(parent) if posixpath.basename(parent) in (".compass", "config") else parent
+    if posixpath.basename(parent) == "config" and posixpath.basename(project) == "Compass":
+        project = None                       # a ~/Compass/config source: no project of its own
+    if project is None and body.get("dest") != "home":
+        raise HTTPException(422, "a file from ~/Compass/config can only be saved back there (dest: home)")
+    dest_dir = posixpath.join(project, "config") if body.get("dest") != "home" else "~/Compass/config"
+    spec = {"source": source_path, "dest_dir": dest_dir, "dest_name": name,
+            "expected_sha256": body.get("expected_sha256") or "", "overwrite": bool(body.get("overwrite")),
+            "dry_run": bool(body.get("dry_run")), "changes": changes, "copy": not changes}
+    try:
+        result = await run_in_threadpool(remote.write_config, src, spec, FETCH_TIMEOUT)
+    except remote.RemoteError as err:
+        raise HTTPException(502, err.as_dict()) from None
+    n = sum(len(v.get("params") or {}) + sum(len(c) for c in (v.get("channels") or {}).values())
+            for v in changes.values() if isinstance(v, dict))
+    if not spec["dry_run"]:
+        who, via, addr = await _actor(request)
+        audit.record(src.id, action="config_write", who=who, via=via, address=addr,
+                     params={"name": name, "dest": dest_dir, "changes": n},
+                     outcome="sent-ok" if result.get("ok") else "refused",
+                     note=(result.get("dest") if result.get("ok") else result.get("error") or "")[:200])
+    if not result.get("ok"):
+        raise HTTPException(409 if result.get("exists") or result.get("stale") else 422, result)
+    return result
+
+
+@app.get("/api/audit", tags=["control"], summary="Commands sent to the active source, newest first")
+async def control_audit(limit: int = 100) -> dict:
+    return {"source": source.active_id(), "entries": audit.recent(source.active_id(), max(1, min(limit, 1000)))}
+
+
 class UiFiles(StaticFiles):
     """Serve the built UI, revalidating the entry point on every load.
 

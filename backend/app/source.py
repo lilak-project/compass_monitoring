@@ -90,8 +90,23 @@ class Source:
     #: remember what a DAQ was doing.
     enabled: bool = True
 
+    # ── remote control (merged from compass_remote) ─────────────────────────
+    #: Where CoMPASS's remote-control HTTP server answers. Empty: `host` -- set it
+    #: when `host` is an ssh alias the HTTP side cannot resolve.
+    control_host: str = ""
+    #: CoMPASS's "Remote Control Port" (Preferences → Port Selection; 8080 by
+    #: default). 0: this machine is watched only, never commanded.
+    control_port: int = 0
+    #: The arming switch. Nothing is sent while it is off; a source is never
+    #: created armed, and changing where commands go disarms it again.
+    control_enabled: bool = False
+
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+    def control_base(self) -> str:
+        """`http://host:port` of the remote-control server (validated by _clean)."""
+        return f"http://{self.control_host or self.host}:{self.control_port}"
 
     def describe(self) -> str:
         return f"{self.user + '@' if self.user else ''}{self.host}"
@@ -193,7 +208,39 @@ def _clean(raw: dict[str, Any], source_id: str | None = None) -> Source:
         process_matches=matches,
         label=str(raw.get("label") or "").strip()[:120],
         enabled=bool(raw.get("enabled", True)),
+        **_clean_control(raw, host),
     )
+
+
+def _clean_control(raw: dict[str, Any], host: str) -> dict[str, Any]:
+    """The remote-control fields. `control_host` and `control_port` become the URL
+    every command goes to (compass_http builds it; nothing a browser sends is used
+    as a URL), so they are checked as hard as the ssh host."""
+    import ipaddress
+
+    from .config import ALLOW_LOOPBACK_CONTROL
+
+    chost = str(raw.get("control_host") or "").strip()
+    if chost and not _HOST_RE.match(chost):
+        raise SourceError(f"'{chost}' is not a usable remote-control host.")
+    try:
+        port = int(raw.get("control_port") or 0)
+    except (TypeError, ValueError):
+        raise SourceError("remote-control port must be a number (0: none).") from None
+    if port and not 1 <= port <= 65535:
+        raise SourceError("remote-control port must be between 1 and 65535 (0: none).")
+    target = chost or host
+    if port and not ALLOW_LOOPBACK_CONTROL:
+        loop = target.lower() in ("localhost", "localhost.localdomain")
+        try:
+            loop = loop or ipaddress.ip_address(target).is_loopback
+        except ValueError:
+            pass
+        if loop:
+            raise SourceError("A remote-control host on loopback would only reach another "
+                              "service on this machine; give the DAQ host's address.")
+    return {"control_host": chost, "control_port": port,
+            "control_enabled": bool(raw.get("control_enabled", False)) and port > 0}
 
 
 _lock = threading.RLock()
@@ -382,6 +429,11 @@ def save(source_id: str, raw: dict[str, Any]) -> Source:
         # The id is not editable: it names a directory holding this machine's
         # run history and an elog endpoint elog has already been told about.
         cleaned = _clean({**raw, "id": source_id}, source_id=source_id)
+        before = _sources[source_id]
+        if cleaned.control_base() != before.control_base() or not before.control_enabled:
+            # Arming is its own act (set_armed): a save never arms, and pointing the
+            # commands somewhere else disarms.
+            cleaned = Source(**{**cleaned.as_dict(), "control_enabled": False})
         _sources[source_id] = cleaned
         _generation += 1
         _write()
@@ -401,7 +453,8 @@ def add(raw: dict[str, Any]) -> Source:
             raise SourceError(f"a source called '{wanted}' already exists.")
         ident = wanted or slug(str(raw.get("label") or raw.get("host") or ""),
                                set(_sources))
-        cleaned = _clean({**raw, "id": ident}, source_id=ident)
+        # A new source is never born armed, whatever the form said.
+        cleaned = _clean({**raw, "id": ident, "control_enabled": False}, source_id=ident)
         _sources[ident] = cleaned
         _order.append(ident)
         if not _active:
@@ -437,6 +490,24 @@ def remove(source_id: str) -> Path:
         _write()
     log.info("removed source '%s'", source_id)
     return data_dir(source_id)
+
+
+def set_armed(source_id: str, armed: bool) -> Source:
+    """Flip only the arming switch. Arming needs a remote-control port."""
+    global _generation
+    with _lock:
+        _ensure_loaded()
+        if source_id not in _sources:
+            raise KeyError(source_id)
+        current = _sources[source_id]
+        if armed and not current.control_port:
+            raise SourceError("This source has no remote-control port; set one first.")
+        updated = Source(**{**current.as_dict(), "control_enabled": bool(armed)})
+        _sources[source_id] = updated
+        _generation += 1
+        _write()
+    log.info("source '%s' remote control %s", source_id, "ARMED" if armed else "disarmed")
+    return updated
 
 
 def generation() -> int:

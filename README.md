@@ -1,6 +1,9 @@
-# COMPASS Monitoring
+# COMPASS DAQ Control
 
-Watches CoMPASS DAQs running on **other machines**, from here. You give it an
+Watches CoMPASS DAQs running on **other machines**, from here -- and, for a
+source that is armed, starts and stops their runs and sets their parameters
+through CoMPASS's own remote-control port (merged from `compass_remote`,
+2026-12-07; see **Remote control** below). You give it an
 IP and a DAQ directory; it does the rest. Several machines at once, each on its
 own tab.
 
@@ -29,9 +32,8 @@ server refuses their writes (`backend/app/access.py`, checked by
 `backend/tools/check_access.py`); elog's endpoints stay open. Run alone,
 everything is allowed. The screens are drawn with the NEON kit (`../neon_ui`).
 
-Read-only. There is no path from a browser into the acquisition — the only
-thing a browser can change is *which machine this service watches*, which is
-this service's own configuration and not the DAQ's.
+Not read-only any more: an armed source can be commanded (Remote control,
+below). Watching alone needs nothing on the DAQ host but ssh.
 
 > **The old watcher on `tops` is retired.** Until 2026-09-06 a second
 > `compass_monitoring` ran on the DAQ host at `192.168.1.37:8018` and this
@@ -232,6 +234,57 @@ path — not by the address we reached it at. `tops`, `192.168.1.37` and
 the address listed every run twice after re-pointing the panel from the alias
 to the IP. The path is in the key because CoMPASS numbers runs *per directory*,
 so two different runs are both `run_379`.
+
+## Remote control
+
+CoMPASS ≥ 2.6 hosts a tiny HTTP server (Plotter window → first icon *Remote
+control*; port under *Preferences → Port Selection*, default 8080). The whole
+protocol (recovered from CAEN's `remoteControlClient.cpp` demo):
+
+| request | meaning | answers |
+|---|---|---|
+| `GET /compass` | connection test | 200 + welcome line |
+| `GET /compass/START` · `/STOP` | start / stop acquisition | 200 / 403 |
+| `GET /compass?runId=…&autoIncrementRunId=TRUE&timedRunEnabled=TRUE&timedRunDuration=600&loadConfigFile=x.xml` | set parameters | 200 / 501 / 599 |
+
+`timedRunDuration` is **seconds** on the wire (settings.xml stores ms). There is
+no state query and **no authentication** — whoever reaches the port commands the
+DAQ, which is why this service stands between the button and the port.
+
+A source is commanded when it has a **remote-control port** (Sources tab; 0 =
+watched only; `control_host` when `host` is an ssh alias the HTTP side cannot
+resolve) and is **armed**. Only the ACTIVE source is commanded. Every command
+goes through `backend/app/control.py`, in order:
+
+1. **Armed** — never on a new source; changing where commands go disarms it.
+2. **Reachable** — a fresh probe (`GET /compass`) finds CoMPASS's welcome line.
+3. **Fresh picture** — the ssh view is polled again and must be live. A DAQ
+   this panel cannot see is not commanded (there is no "blind" mode).
+4. **Expectation** — STOP names the run the operator saw and is refused if
+   another run is open; START is refused while a run is open. (*Force STOP*
+   skips this check, for a CoMPASS acquiring with no files moving.)
+5. **One at a time** — a per-source lock and a 2 s cooldown.
+
+Refused or not, each attempt is one line in `data/<source>/audit.jsonl` (who,
+from where, what, the state it was judged on, CoMPASS's reply, latency). The
+**Editor** reads a settings.xml over ssh and writes a NEW configuration file
+(project `config/` or `~/Compass/config`) — the live `.compass/settings.xml` is
+never written; *Load* then asks CoMPASS to `loadConfigFile` it (idle only).
+
+Who may: whoever may control (a portal manager or this service's admin; run on
+its own, whoever reaches it — so `run.py` listens on 127.0.0.1 by default).
+
+| Endpoint (control only, the active source) | |
+|---|---|
+| `POST /api/control/arm` `{armed}` · `/probe` | arm / disarm; connection test |
+| `POST /api/control/start` `{params}` | parameters (if any), then START |
+| `POST /api/control/stop` `{expect_run, force}` | STOP |
+| `POST /api/control/parameters` `{params}` · `/load` `{name}` | while idle |
+| `GET /api/control/configs` · `/config/model?path=` · `POST /config/write` | the editor |
+| `GET /api/audit?limit=` | the command log |
+
+Test doubles: `tools/fake_compass.py` answers like CoMPASS's remote control;
+`COMPASS_ALLOW_LOOPBACK=1` lets a source point at it on 127.0.0.1.
 
 ## In the LILAK elog
 

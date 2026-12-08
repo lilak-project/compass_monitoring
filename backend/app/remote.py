@@ -215,6 +215,22 @@ def discover(source: Source, roots: list[str] | None, timeout: float) -> dict:
     }, timeout)
 
 
+def list_configs(source: Source, timeout: float) -> dict:
+    """The .xml/.cjf files in each project folder -- what `loadConfigFile` can name."""
+    return run_script(source, "configs.py", {"daq_dirs": source.daq_dirs}, timeout)
+
+
+def read_config(source: Source, path: str, timeout: float) -> dict:
+    """One settings.xml as an editor model (remote/config_read.py)."""
+    return run_script(source, "config_read.py", {"path": path}, timeout)
+
+
+def write_config(source: Source, spec: dict, timeout: float) -> dict:
+    """A NEW configuration file from a source plus changes (remote/config_write.py);
+    the live .compass/settings.xml is never written."""
+    return run_script(source, "config_write.py", spec, timeout)
+
+
 def close(source: Source) -> None:
     """Drop the multiplexed connection — used when the target changes, so the
     old host's socket does not linger for ControlPersist seconds."""

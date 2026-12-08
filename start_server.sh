@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Start the COMPASS DAQ monitoring mirror in the background.
+# Start the COMPASS DAQ Control service in the background.
 #
-#   ./start_server.sh                 port 8018
+#   ./start_server.sh                 this machine only, port 8018
 #   ./start_server.sh --port 8019
+#   ./start_server.sh --host 0.0.0.0  the LAN too: anyone reaching it can command the DAQ
 #
-# Read-only twice over: it reads one HTTP endpoint on the DAQ host and has no
-# path into the acquisition at all. Starting or stopping it cannot affect a run
-# in progress, and neither can anything a browser does to it.
+# Not read-only: an armed source is sent CoMPASS START / STOP / parameters, and
+# configuration files can be written. Starting or stopping the service itself
+# does not touch a run in progress.
 #
 # Any option is passed straight through to backend/run.py.
 set -euo pipefail

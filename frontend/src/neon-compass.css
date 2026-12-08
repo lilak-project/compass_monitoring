@@ -12,3 +12,14 @@
 /* Everything about the DAQ came over a LAN hop that can be down: when it is, the
    numbers are dimmed as one rather than hidden. */
 .cp-dim { transition: opacity 300ms; }
+/* Remote control */
+.cp-check { display: inline-flex; align-items: center; gap: 4px; font-size: var(--neon-fs-small); }
+.cp-table { border-collapse: collapse; width: 100%; font-size: var(--neon-fs-small); }
+.cp-table td, .cp-table th { padding: 3px 8px; text-align: left; vertical-align: middle; }
+.cp-table tr + tr td { border-top: 1px solid var(--neon-line); }
+.cp-keys { white-space: nowrap; text-align: right; }
+.cp-keys > * + * { margin-left: 6px; }
+.cp-chans { display: flex; flex-wrap: wrap; gap: 3px; }
+.cp-edit-rows { max-height: 52vh; overflow: auto; }
+.cp-changed td { background: var(--neon-raise); }
+.cp-editor { padding: 12px; }

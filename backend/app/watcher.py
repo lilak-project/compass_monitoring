@@ -48,6 +48,7 @@ from typing import Any
 from . import remote, source
 from .config import (
     FETCH_TIMEOUT,
+    PROBE_INTERVAL,
     HISTORY_LIMIT,
     OFFLINE_AFTER,
     STALE_AFTER,
@@ -211,6 +212,10 @@ class Watcher:
         self._generation = -1
         self._host = ""
         self._paused = False
+        #: The remote-control port's last connection test (merged from compass_remote):
+        #: GET /compass, which changes nothing on the DAQ.
+        self._control: dict[str, Any] = {}
+        self._probed_at = 0.0
 
     # ── Lifecycle ────────────────────────────────────────────────────────────
 
@@ -271,6 +276,8 @@ class Watcher:
                         "detail": traceback.format_exc()[-1200:],
                     }
                 self._note_link(False, f"{type(err).__name__}: {err}")
+            if src.enabled and src.control_port and time.monotonic() - self._probed_at >= PROBE_INTERVAL:
+                self.probe_now(src)
             elapsed = time.monotonic() - began
             self._wake.wait(max(0.2, src.poll_interval - elapsed))
             self._wake.clear()
@@ -654,6 +661,50 @@ class Watcher:
                                         "written_at": _now().isoformat(),
                                         "runs": runs})
 
+    # ── Remote control: the probe, and a fresh look on demand ────────────────
+
+    def probe_now(self, src: source.Source | None = None) -> dict[str, Any]:
+        """Test the remote-control port now (GET /compass: safe, changes nothing)."""
+        from . import compass_http
+
+        src = src or self._source()
+        self._probed_at = time.monotonic()
+        if src is None or not src.control_port:
+            with self._lock:
+                self._control = {}
+            return self.control_link()
+        reply = compass_http.probe(src.control_base())
+        with self._lock:
+            self._control = {**reply.as_dict(), "at": _now().isoformat(), "endpoint": src.control_base()}
+        return self.control_link()
+
+    def control_link(self) -> dict[str, Any]:
+        src = self._source() or source.Source(id=self.source_id, host="?")
+        with self._lock:
+            last = dict(self._control)
+        if not src.control_port:
+            return {"state": "none", "ok": False, "armed": False, "endpoint": None,
+                    "detail": "No remote-control port is set for this source: it is watched only."}
+        state = "unknown" if not last else ("up" if last.get("ok") else "down")
+        return {"state": state, "ok": bool(last.get("ok")), "armed": src.control_enabled,
+                "endpoint": src.control_base(), "detail": last.get("detail") or "not tested yet",
+                "at": last.get("at"), "latency_ms": last.get("latency_ms"), "status": last.get("status")}
+
+    def poll_now(self, wait: float = 6.0) -> bool:
+        """Poll now and wait (up to `wait` s) for it to land. True if a new collection came in."""
+        with self._lock:
+            before, failures = self._collected_at, self._failures
+        self._wake.set()
+        deadline = time.monotonic() + wait
+        while time.monotonic() < deadline:
+            time.sleep(0.1)
+            with self._lock:
+                if self._collected_at != before:
+                    return True
+                if self._failures != failures:
+                    return False
+        return False
+
     # ── The view ─────────────────────────────────────────────────────────────
 
     def link(self) -> dict[str, Any]:
@@ -734,6 +785,7 @@ class Watcher:
                 "live_run": None, "current_run": None, "latest_run": None,
                 "runs_known": len(self._history), "clock_skew": None,
                 "upstream_errors": [],
+                "control": self.control_link(),
             }
 
         live = payload.get("_live_run")
@@ -769,6 +821,7 @@ class Watcher:
             "upstream_errors": payload.get("errors") or [],
             "runs_known": len(self._history),
             "clock_skew": clock_skew(latest or live),
+            "control": self.control_link(),
         }
 
     def rate_history(self) -> list[float]:
