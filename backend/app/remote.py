@@ -102,7 +102,8 @@ def _script(name: str, config: dict) -> str:
     limit to trip over when a dozen DAQ directories are configured.
     """
     body = (SCRIPT_DIR / name).read_text()
-    return "CONFIG = " + json.dumps(config) + "\n" + body
+    # JSON is not Python (true/false/null): bake it in as a string and parse it there.
+    return "import json as _json\nCONFIG = _json.loads(" + repr(json.dumps(config)) + ")\n" + body
 
 
 def _explain(returncode: int, stderr: str, source: Source) -> RemoteError:

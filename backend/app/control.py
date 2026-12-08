@@ -201,6 +201,27 @@ def load_config(who: str, via: str, address: str, name: str) -> dict[str, Any]:
     return set_parameters(who, via, address, {"loadConfigFile": name})
 
 
+def guarded_write(src: source.Source, who: str, via: str, address: str, params: dict[str, Any], do) -> Any:
+    """A write on the DAQ host that is not a CoMPASS command (a new configuration file
+    over ssh): the same door -- watched, a control port, ARMED -- and the same lock and
+    cooldown. `do()` does the write; the caller records how it went."""
+    with _lock_for(src.id):
+        try:
+            if not src.enabled:
+                raise Refused("This source is switched off (not watched). Enable it first.")
+            if not src.control_port:
+                raise Refused("This source has no remote-control port: it is watched only.", 409)
+            if not src.control_enabled:
+                raise Refused("Remote control for this source is DISARMED. Arm it first.", 423)
+            _cooldown(src.id)
+        except Refused as err:
+            _refuse(src.id, "config_write", who, via, address, params, {}, err)
+        try:
+            return do()
+        finally:
+            _last_sent[src.id] = time.monotonic()
+
+
 def arm(who: str, via: str, address: str, armed: bool) -> dict[str, Any]:
     src = active()
     try:

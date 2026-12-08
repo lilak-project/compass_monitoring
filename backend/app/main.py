@@ -721,14 +721,24 @@ async def control_config_write(request: Request, body: dict = Body(...)) -> dict
     spec = {"source": source_path, "dest_dir": dest_dir, "dest_name": name,
             "expected_sha256": body.get("expected_sha256") or "", "overwrite": bool(body.get("overwrite")),
             "dry_run": bool(body.get("dry_run")), "changes": changes, "copy": not changes}
-    try:
-        result = await run_in_threadpool(remote.write_config, src, spec, FETCH_TIMEOUT)
-    except remote.RemoteError as err:
-        raise HTTPException(502, err.as_dict()) from None
     n = sum(len(v.get("params") or {}) + sum(len(c) for c in (v.get("channels") or {}).values())
             for v in changes.values() if isinstance(v, dict))
+    who, via, addr = await _actor(request)
+    try:
+        if spec["dry_run"]:
+            result = await run_in_threadpool(remote.write_config, src, spec, FETCH_TIMEOUT)
+        else:
+            # A real write goes through the same door as a command: armed, one at a time.
+            result = await run_in_threadpool(
+                control.guarded_write, src, who, via, addr, {"name": name, "dest": dest_dir},
+                lambda: remote.write_config(src, spec, FETCH_TIMEOUT))
+    except remote.RemoteError as err:
+        if not spec["dry_run"]:
+            audit.record(src.id, action="config_write", who=who, via=via, address=addr,
+                         params={"name": name, "dest": dest_dir, "changes": n},
+                         outcome="error", note=err.message[:200])
+        raise HTTPException(502, err.as_dict()) from None
     if not spec["dry_run"]:
-        who, via, addr = await _actor(request)
         audit.record(src.id, action="config_write", who=who, via=via, address=addr,
                      params={"name": name, "dest": dest_dir, "changes": n},
                      outcome="sent-ok" if result.get("ok") else "refused",
